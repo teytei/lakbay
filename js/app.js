@@ -13,10 +13,11 @@
 
   const DAY_COLORS = ['#0a7a5c', '#e0742a', '#7a5ad6', '#1c79d0', '#c2416b', '#8a8a12', '#0f97a6'];
   const dayColor = d => DAY_COLORS[d % DAY_COLORS.length];
-  const TABS = [
-    ['trips', 'Trips'], ['itinerary', 'Itinerary'], ['map', 'Map'], ['budget', 'Budget'],
-    ['bookings', 'Bookings'], ['checklist', 'Checklist'], ['places', 'Places'], ['notes', 'Notes']
-  ];
+  // Four tabs. Plan, Budget and Prep each hold related screens behind a switch at the top.
+  const TABS = [['trips', 'Trips', 'trips'], ['plan', 'Plan', 'itinerary'], ['budget', 'Budget', 'budget'], ['prep', 'Prep', 'checklist']];
+  // Older links and bookmarks: the screen they pointed to, as [tab, switch name, switch value].
+  const OLD = { itinerary: ['plan', 'planSeg', 'days'], map: ['plan', 'planSeg', 'map'], places: ['plan', 'planSeg', 'saved'],
+    bookings: ['budget', 'budgetSeg', 'bookings'], checklist: ['prep', 'prepSeg', 'checklist'], notes: ['prep', 'prepSeg', 'notes'] };
   const BOOK_TYPES = { flight: ['Flight', 'plane'], hotel: ['Hotel', 'bed'], ticket: ['Ticket', 'ticket'], transport: ['Transport', 'bus'], other: ['Other', 'dot'] };
 
   // ---------- dates, money ----------
@@ -67,10 +68,15 @@
   }
 
   // ---------- state ----------
-  const ui = { tab: 'trips', day: 0, mapDay: 'all', tripSeg: 'upcoming', bookSeg: 'all', placeSeg: 'All' };
-  const fromHash = () => { const h = location.hash.slice(1); if (TABS.some(x => x[0] === h)) ui.tab = h; };
+  const ui = { tab: 'trips', day: 0, mapDay: 'all', tripSeg: 'upcoming', bookSeg: 'all', placeSeg: 'All', planSeg: 'days', budgetSeg: 'spending', prepSeg: 'checklist' };
+  const fromHash = () => {
+    const h = location.hash.slice(1), old = OLD[h];
+    if (old) { ui.tab = old[0]; ui[old[1]] = old[2]; }
+    else if (TABS.some(x => x[0] === h)) ui.tab = h;
+  };
   fromHash();
-  if (!location.hash && Store.trip()) ui.tab = 'itinerary';
+  if (!location.hash && Store.trip()) ui.tab = 'plan';
+  let headSeg = '';
 
   const view = $('#view'), side = $('#side'), rail = $('#rail'), shell = $('.shell');
   const root = document.documentElement;
@@ -79,7 +85,7 @@
   // The tab bar is built once so its marker can slide between tabs:
   // a bar on the phone's bottom bar, a soft pill on the side rail.
   rail.innerHTML = '<div class="pill-nav"><span class="ind"></span>' +
-    TABS.map(([k, l]) => `<a href="#${k}" data-tab="${k}">${I[k]}<span>${l}</span></a>`).join('') + '</div>';
+    TABS.map(([k, l, ic]) => `<a href="#${k}" data-tab="${k}">${I[ic]}<span>${l}</span></a>`).join('') + '</div>';
   const ind = $('.ind', rail);
   function moveInd() {
     const a = $('a.on', rail);
@@ -88,8 +94,9 @@
       ind.style.width = a.offsetWidth + 'px'; ind.style.height = a.offsetHeight + 'px';
       ind.style.transform = 'translate(' + a.offsetLeft + 'px,' + a.offsetTop + 'px)';
     } else {
-      ind.style.width = Math.max(18, a.offsetWidth - 18) + 'px'; ind.style.height = '3px';
-      ind.style.transform = 'translate(' + (a.offsetLeft + 9) + 'px,0)';
+      const w = Math.min(44, Math.max(18, a.offsetWidth - 18));
+      ind.style.width = w + 'px'; ind.style.height = '3px';
+      ind.style.transform = 'translate(' + (a.offsetLeft + (a.offsetWidth - w) / 2) + 'px,0)';
     }
   }
 
@@ -119,9 +126,9 @@
       <a class="brand" href="#trips" aria-label="Lakbay, go to trips"><img src="icons/logo.png" alt="Lakbay" width="420" height="191"></a>
       <div class="top-r">${showSwitch === false ? '' : tripSwitch(t)}${acctBtn()}</div>
     </header>
-    <div class="title-row"><h1>${esc(title)}</h1>${btn ? `<button class="btn primary" data-act="${btn[1]}">${I.plus}<span>${esc(btn[0])}</span></button>` : ''}</div>`;
+    <div class="title-row"><h1>${esc(title)}</h1>${btn ? `<button class="btn primary" data-act="${btn[1]}">${I.plus}<span>${esc(btn[0])}</span></button>` : ''}</div>${headSeg}`;
   }
-  const seg = (name, cur, items) => `<div class="seg" role="tablist">${items.map(([v, l]) =>
+  const seg = (name, cur, items, cls) => `<div class="seg${cls ? ' ' + cls : ''}" role="tablist">${items.map(([v, l]) =>
     `<button role="tab" aria-selected="${v === cur}" class="${v === cur ? 'on' : ''}" data-act="seg" data-name="${name}" data-v="${esc(v)}">${esc(l)}</button>`).join('')}</div>`;
   const empty = (icon, title, text) => `<div class="empty">${I[icon]}<b>${esc(title)}</b><p>${esc(text)}</p></div>`;
   const thumb = (img, icon) => imgSrc(img)
@@ -199,7 +206,7 @@
       (stops.length
         ? `<ul class="stops" id="stops">${stops.map((s, i) => stopCard(t, s, i)).join('')}</ul>
            <p class="hint">${I.grip}Drag to reorder, or drop on a day tab to move it</p>`
-        : empty('itinerary', 'Nothing planned for Day ' + (ui.day + 1), 'Add a stop, or send one over from Places.')) +
+        : empty('itinerary', 'Nothing planned for Day ' + (ui.day + 1), 'Add a stop, or send one over from Saved.')) +
       (t.sample ? '<p class="hint">Sample plan. Edit or delete anything.</p>' : '');
   }
   function sideHTML(t) {
@@ -287,7 +294,7 @@
     const list = (ui.bookSeg === 'paid' ? paid : ui.bookSeg === 'unpaid' ? un : all)
       .slice().sort((a, b) => ((a.date || '') + (a.time || '')) < ((b.date || '') + (b.time || '')) ? -1 : 1);
     return head(t, 'Bookings', ['Booking', 'addBooking']) +
-      seg('bookSeg', ui.bookSeg, [['all', 'All (' + all.length + ')'], ['paid', 'Paid (' + paid.length + ')'], ['unpaid', 'Unpaid (' + un.length + ')']]) +
+      seg('bookSeg', ui.bookSeg, [['all', 'All (' + all.length + ')'], ['paid', 'Paid (' + paid.length + ')'], ['unpaid', 'Unpaid (' + un.length + ')']], 'sub') +
       (list.length ? `<ul class="plain">${list.map(b => {
         const ty = BOOK_TYPES[b.type] || BOOK_TYPES.other, link = safeUrl(b.link);
         return `<li class="card book" data-act="editBooking" data-id="${b.id}" role="button" tabindex="0">
@@ -325,7 +332,7 @@
     const days = tripDays(t);
     if (ui.day >= days.length) ui.day = 0;
     return head(t, 'Places', ['Save place', 'addPlace']) +
-      seg('placeSeg', ui.placeSeg, cats.map(c => [c, c + ' (' + (c === 'All' ? t.places.length : t.places.filter(p => (p.cat || 'Other') === c).length) + ')'])) +
+      seg('placeSeg', ui.placeSeg, cats.map(c => [c, c + ' (' + (c === 'All' ? t.places.length : t.places.filter(p => (p.cat || 'Other') === c).length) + ')']), 'sub') +
       (list.length ? `<ul class="grid2">${list.map(p => `<li class="card place">
           <div class="place-img k-${(p.cat || '').toLowerCase() === 'food' ? 'fork' : 'landmark'}" data-act="editPlace" data-id="${p.id}" role="button" tabindex="0" aria-label="Edit ${esc(p.name)}">${thumb(p.img, (p.cat || '').toLowerCase() === 'food' ? 'fork' : 'landmark')}</div>
           <div class="place-b"><b>${esc(p.name)}</b><small>${I.pin}${esc(p.area || (hasGeo(p) ? 'On the map' : 'No location yet'))}</small>
@@ -343,7 +350,19 @@
         : empty('notes', 'No notes yet', 'Keep addresses, phone numbers and tips where you can find them fast.'));
   }
 
-  const VIEWS = { trips: vTrips, itinerary: vItin, map: vMap, budget: vBudget, bookings: vBookings, checklist: vChecklist, places: vPlaces, notes: vNotes };
+  const GROUPS = {
+    plan: ['planSeg', [['days', 'Days', vItin], ['map', 'Map', vMap], ['saved', 'Saved', vPlaces]]],
+    budget: ['budgetSeg', [['spending', 'Spending', vBudget], ['bookings', 'Bookings', vBookings]]],
+    prep: ['prepSeg', [['checklist', 'Checklist', vChecklist], ['notes', 'Notes', vNotes]]]
+  };
+  function group(name, t) {
+    const g = GROUPS[name], cur = g[1].find(i => i[0] === ui[g[0]]) || g[1][0];
+    headSeg = seg(g[0], cur[0], g[1].map(i => [i[0], i[1]]));
+    const html = cur[2](t);
+    headSeg = '';
+    return html;
+  }
+  const VIEWS = { trips: vTrips, plan: t => group('plan', t), budget: t => group('budget', t), prep: t => group('prep', t) };
 
   // ---------- render ----------
   function render() {
@@ -358,7 +377,7 @@
     });
     const y = window.scrollY;
     view.innerHTML = VIEWS[ui.tab](t);
-    const showSide = ui.tab === 'itinerary' && !!t;
+    const showSide = ui.tab === 'plan' && ui.planSeg === 'days' && !!t;
     side.hidden = !showSide;
     side.innerHTML = showSide ? sideHTML(t) : '';
     shell.classList.toggle('has-side', showSide);
@@ -380,7 +399,7 @@
     render.last = ui.tab;
     moveInd();
     if (!t) return;
-    if (ui.tab === 'map') drawMap($('#mainMap'), t, ui.mapDay);
+    if (ui.tab === 'plan' && ui.planSeg === 'map') drawMap($('#mainMap'), t, ui.mapDay);
     if (showSide) drawMap($('#sideMap'), t, ui.day);
     const ul = $('#stops');
     if (ul && window.Sortable) {
@@ -575,7 +594,7 @@
           travelers: Math.max(1, Math.round(num(v.travelers)) || 1), startDate: v.startDate, endDate: v.endDate || v.startDate,
           budget: num(v.budget), img: st.img, imgAuto: st.auto
         };
-        if (isNew) { const n = Store.newTrip(patch); Store.addTrip(n); ui.tab = 'itinerary'; ui.day = 0; location.hash = 'itinerary'; render(); toast('Trip added'); }
+        if (isNew) { const n = Store.newTrip(patch); Store.addTrip(n); ui.tab = 'plan'; ui.planSeg = 'days'; ui.day = 0; location.hash = 'plan'; render(); toast('Trip added'); }
         else { Object.assign(t, patch); commit(t, 'Trip saved'); }
       },
       onDelete: isNew ? null : () => { Store.removeTrip(t); render(); toast('Trip deleted'); }
@@ -765,12 +784,12 @@
   // ---------- actions ----------
   const A = {
     noop() {},
-    go(el) { location.hash = el.dataset.tab; },
+    go(el) { const o = OLD[el.dataset.tab]; if (o) { ui[o[1]] = o[2]; location.hash = o[0]; } else location.hash = el.dataset.tab; },
     seg(el) { ui[el.dataset.name] = el.dataset.v; render(); },
     account: accountForm,
     newTrip() { tripForm(null); },
     editTrip(el) { tripForm(byId(Store.trips(), el.dataset.id)); },
-    openTrip(el) { Store.select(el.dataset.id); ui.day = 0; ui.mapDay = 'all'; location.hash = 'itinerary'; render(); },
+    openTrip(el) { Store.select(el.dataset.id); ui.day = 0; ui.mapDay = 'all'; ui.planSeg = 'days'; ui.tab = 'plan'; location.hash = 'plan'; render(); },
     day(el) { ui.day = +el.dataset.d; render(); },
     mapDay(el) { ui.mapDay = el.dataset.d === 'all' ? 'all' : +el.dataset.d; render(); },
     dayLabel(_, t) {
@@ -832,7 +851,12 @@
     const el = e.target.closest('[data-change]');
     if (el && C[el.dataset.change]) C[el.dataset.change](el);
   });
-  window.addEventListener('hashchange', () => { fromHash(); render(); });
+  window.addEventListener('hashchange', () => {
+    const h = location.hash.slice(1);
+    fromHash();
+    if (OLD[h]) history.replaceState(null, '', '#' + ui.tab);
+    render();
+  });
   Store.onChange(() => { if (modal.hidden) render(); });
 
   // ---------- phone, folded Duo, unfolded ----------
