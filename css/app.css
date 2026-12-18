@@ -118,7 +118,11 @@ html.rail .pill-nav { gap: 4px; }
 }
 
 /* Unfolded Duo: the system strip floats over the top of the rail's column. Tabs start below it and are a little shorter so all eight fit. */
-html.rail.strip #rail { padding-top: 104px; }
+html.rail.strip #rail { padding-top: 116px; }
+/* Folded and unfolded Duo: the pill lines up under the strip's clock (see setRail). */
+html.rail.inset #rail, html.rail.strip #rail { align-items: flex-end; padding-right: var(--pill-r, 0px); }
+html.rail.inset .pill-nav { width: 70px; }
+html.rail.strip .pill-nav { width: 84px; }
 html.rail.strip #rail .pill-nav { margin: 0; }
 
 /* ---------- motion: spring-like easing, short distances ---------- */
