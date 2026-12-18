@@ -380,3 +380,6 @@ code { background: #eef4f1; padding: 1px 6px; border-radius: 6px; font-size: 13.
 html.rail .toast { bottom: calc(24px + env(safe-area-inset-bottom)); }
 
 @media (min-width: 600px) { .sheet-f { padding-bottom: 16px; } }
+
+.gm-pop { font: 13.5px/1.45 var(--body); color: var(--ink); }
+.gm-pop a { color: var(--green); font-weight: 600; }

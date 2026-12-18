@@ -231,8 +231,107 @@
       (missing ? `<p class="hint">${missing} ${missing === 1 ? 'stop has' : 'stops have'} no map location. Edit the stop and tap Find.</p>` : '') +
       `<a class="btn primary block" href="${esc(gDir(stops))}" target="_blank" rel="noopener">${I.pin}<span>Open in Google Maps</span></a>`;
   }
+  // ---------- Google Maps (used when config.js has a key; otherwise the free OpenStreetMap map) ----------
+  const GKEY = (window.LAKBAY_CONFIG || {}).googleMapsKey || '';
+  let gReady = null, gFailed = false;
+  const gOn = () => !!GKEY && !gFailed;
+  function loadGoogle() {
+    if (!gOn()) return Promise.resolve(false);
+    if (gReady) return gReady;
+    gReady = new Promise(res => {
+      // Google calls this when it refuses the key (wrong site, billing off). The free map takes over.
+      window.gm_authFailure = () => { gFailed = true; res(false); toast('Google Maps refused the key. Using the free map.'); render(); };
+      window.__lakbayGM = async () => {
+        try { await Promise.all(['maps', 'marker', 'places'].map(l => google.maps.importLibrary(l))); res(true); }
+        catch (e) { gFailed = true; res(false); }
+      };
+      const s = document.createElement('script');
+      s.src = 'https://maps.googleapis.com/maps/api/js?key=' + encodeURIComponent(GKEY) + '&v=weekly&loading=async&libraries=places&callback=__lakbayGM';
+      s.async = true;
+      s.onerror = () => { gFailed = true; res(false); };
+      document.head.appendChild(s);
+    });
+    return gReady;
+  }
   function drawMap(el, t, dayFilter) {
+    if (!el || el.offsetParent === null) return;
+    if (!gOn()) return drawLeaflet(el, t, dayFilter);
+    loadGoogle().then(ok => {
+      if (!document.body.contains(el) || el.dataset.drawn) return; // the screen changed while Google was loading
+      if (ok && !gFailed) drawGoogle(el, t, dayFilter); else drawLeaflet(el, t, dayFilter);
+    });
+  }
+  function drawGoogle(el, t, dayFilter) {
+    el.dataset.drawn = 1;
+    const map = new google.maps.Map(el, { center: { lat: 14.6, lng: 121 }, zoom: 4, mapTypeControl: false, streetViewControl: false, fullscreenControl: false, clickableIcons: false });
+    const bounds = new google.maps.LatLngBounds(), info = new google.maps.InfoWindow(), items = [];
+    let n = 0, only = null;
+    tripDays(t).forEach((_, d) => {
+      if (dayFilter !== 'all' && d !== dayFilter) return;
+      const path = [];
+      t.stops.filter(s => s.day === d).forEach((s, i) => {
+        if (!hasGeo(s)) return;
+        const pos = { lat: s.lat, lng: s.lng }; path.push(pos); bounds.extend(pos); n++; only = pos;
+        const m = new google.maps.Marker({
+          position: pos, map, title: s.name,
+          label: { text: String(i + 1), color: '#fff', fontWeight: '700', fontSize: '13px' },
+          icon: { path: google.maps.SymbolPath.CIRCLE, scale: 14, fillColor: dayColor(d), fillOpacity: 1, strokeColor: '#fff', strokeWeight: 2.5 }
+        });
+        m.addListener('click', () => {
+          info.setContent(`<div class="gm-pop"><b>${esc(s.name)}</b><br>Day ${d + 1} · ${t12(s.time)}${s.cost ? ' · ' + esc(money(s.cost, t.localSym)) : ''}<br><a href="${esc(gSearch(s))}" target="_blank" rel="noopener">Open in Google Maps</a></div>`);
+          info.open({ map, anchor: m });
+        });
+        items.push(m);
+      });
+      if (path.length > 1) items.push(new google.maps.Polyline({ path, map, strokeColor: dayColor(d), strokeWeight: 4, strokeOpacity: .85 }));
+    });
+    if (n === 1) { map.setCenter(only); map.setZoom(15); }
+    else if (n > 1) map.fitBounds(bounds, 48);
+    else {
+      // No located stops yet: show the destination instead of an empty world map.
+      findPlaces(t.name, t).then(r => { if (r[0] && maps.indexOf(handle) >= 0) { map.setCenter({ lat: r[0].lat, lng: r[0].lng }); map.setZoom(t.kind === 'local' ? 12 : 7); } });
+    }
+    const handle = { remove() { items.forEach(x => x.setMap(null)); el.innerHTML = ''; delete el.dataset.drawn; }, invalidateSize() {} };
+    maps.push(handle);
+  }
+
+  // Place search: Google when it is on, OpenStreetMap otherwise. Returns [{ name, label, lat, lng }].
+  async function findPlaces(q, t) {
+    const where = t ? (t.kind === 'local' ? 'Philippines' : t.name) : '';
+    const full = where && q.toLowerCase().indexOf(where.toLowerCase()) < 0 ? q + ', ' + where : q;
+    if (gOn() && await loadGoogle()) {
+      try {
+        const r = await google.maps.places.Place.searchByText({ textQuery: full, fields: ['displayName', 'formattedAddress', 'location'], maxResultCount: 5 });
+        return (r.places || []).filter(p => p.location).map(p => ({ name: p.displayName, label: p.displayName + (p.formattedAddress ? ' · ' + p.formattedAddress : ''), lat: p.location.lat(), lng: p.location.lng() }));
+      } catch (e) { /* fall through to the free search */ }
+    }
+    const res = await (await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&q=' + encodeURIComponent(full))).json();
+    return res.map(x => ({ name: '', label: x.display_name, lat: +x.lat, lng: +x.lon }));
+  }
+  // Suggestions while typing (Google only). Returns [{ label, pick() -> { name, lat, lng } }].
+  let gSession = null;
+  async function suggestPlaces(input, t) {
+    if (!gOn() || !(await loadGoogle())) return [];
+    try {
+      gSession = gSession || new google.maps.places.AutocompleteSessionToken();
+      const req = { input, sessionToken: gSession };
+      const cc = t && (t.kind === 'local' ? 'ph' : (t.country || '').toLowerCase());
+      if (cc) req.includedRegionCodes = [cc];
+      const r = await google.maps.places.AutocompleteSuggestion.fetchAutocompleteSuggestions(req);
+      return (r.suggestions || []).filter(s => s.placePrediction).slice(0, 5).map(s => ({
+        label: s.placePrediction.text.toString(),
+        async pick() {
+          const p = s.placePrediction.toPlace();
+          await p.fetchFields({ fields: ['displayName', 'location'] });
+          gSession = null; // a pick ends the billing session
+          return { name: p.displayName, lat: p.location.lat(), lng: p.location.lng() };
+        }
+      }));
+    } catch (e) { return []; }
+  }
+  function drawLeaflet(el, t, dayFilter) {
     if (!el || !window.L || el.offsetParent === null) return;
+    el.dataset.drawn = 1;
     const map = L.map(el, { scrollWheelZoom: true });
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors'
@@ -436,7 +535,7 @@
     if (f.t === 'place') return `<div class="field">${lab}<div class="place-row"><input id="${id}" name="${f.k}" value="${esc(v)}" placeholder="${esc(f.p || '')}" required autocomplete="off">
         <button type="button" class="btn soft" data-geo>${I.search}<span>Find</span></button></div>
         <input type="hidden" name="lat" value="${f.lat == null ? '' : f.lat}"><input type="hidden" name="lng" value="${f.lng == null ? '' : f.lng}">
-        <p class="geo-status">${f.lat != null ? 'Map location set.' : 'No map location yet. Tap Find to place it on the map.'}</p><ul class="geo-list"></ul></div>`;
+        <p class="geo-status">${f.lat != null ? 'Map location set.' : gOn() ? 'Start typing and pick a suggestion.' : 'No map location yet. Tap Find to place it on the map.'}</p><ul class="geo-list"></ul></div>`;
     return `<div class="field${f.half ? ' half' : ''}">${lab}<input id="${id}" name="${f.k}" type="${f.t || 'text'}" value="${esc(v)}" placeholder="${esc(f.p || '')}"${f.req ? ' required' : ''}${f.t === 'number' ? ' step="any" inputmode="decimal"' : ''} autocomplete="off"></div>`;
   }
   function openForm(o) {
@@ -449,6 +548,24 @@
     const form = $('form', modal), err = $('.form-err', form);
     if (o.init) o.init(form);
     form.addEventListener('change', e => { if (o.onChange) o.onChange(e, form); });
+    // Place fields: with Google Maps on, suggestions appear while typing.
+    const placeInput = $('.place-row input', form);
+    if (placeInput && gOn()) {
+      let timer = null, seq = 0;
+      placeInput.addEventListener('input', () => {
+        $('[name=lat]', form).value = ''; $('[name=lng]', form).value = '';
+        clearTimeout(timer);
+        const q = placeInput.value.trim(), mine = ++seq;
+        if (q.length < 3) { $('.geo-list', form).innerHTML = ''; return; }
+        timer = setTimeout(async () => {
+          const list = await suggestPlaces(q, Store.trip());
+          if (mine !== seq) return;
+          form._sug = list;
+          $('.geo-status', form).textContent = list.length ? 'Pick a place:' : 'No suggestions. Tap Find to search.';
+          $('.geo-list', form).innerHTML = list.map((x, i) => `<li><button type="button" data-sug="${i}">${I.pin}<span>${esc(x.label)}</span></button></li>`).join('');
+        }, 350);
+      });
+    }
     const first = $('input:not([type=hidden]):not([type=file]),select,textarea', form);
     if (first && !o.html && !('ontouchstart' in window)) first.focus();
     form.addEventListener('submit', async e => {
@@ -474,23 +591,36 @@
         if (!q) { st.textContent = 'Type a place name first.'; return; }
         st.textContent = 'Searching…'; ul.innerHTML = '';
         try {
-          const r = await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&q=' + encodeURIComponent(q));
-          const res = await r.json();
-          if (!res.length) { st.textContent = 'No match. Add the city or country to the name and try again.'; return; }
+          const res = await findPlaces(q, Store.trip());
+          if (!res.length) { st.textContent = 'No match. Add the city or area to the name and try again.'; return; }
           st.textContent = 'Pick the right one:';
-          ul.innerHTML = res.map(x => `<li><button type="button" data-lat="${esc(x.lat)}" data-lng="${esc(x.lon)}">${I.pin}<span>${esc(x.display_name)}</span></button></li>`).join('');
+          ul.innerHTML = res.map(x => `<li><button type="button" data-lat="${x.lat}" data-lng="${x.lng}" data-name="${esc(x.name)}">${I.pin}<span>${esc(x.label)}</span></button></li>`).join('');
         } catch (x) { st.textContent = 'Search failed. Check your connection and try again.'; }
         return;
       }
       const pick = e.target.closest('.geo-list button');
       if (pick) {
-        $('[name=lat]', form).value = pick.dataset.lat; $('[name=lng]', form).value = pick.dataset.lng;
+        let lat = pick.dataset.lat, lng = pick.dataset.lng, name = pick.dataset.name;
+        if (pick.dataset.sug != null && form._sug && form._sug[+pick.dataset.sug]) {
+          $('.geo-status', form).textContent = 'Getting the location…';
+          try { const p = await form._sug[+pick.dataset.sug].pick(); lat = p.lat; lng = p.lng; name = p.name; }
+          catch (x) { $('.geo-status', form).textContent = 'Could not get that place. Tap Find instead.'; return; }
+        }
+        $('[name=lat]', form).value = lat; $('[name=lng]', form).value = lng;
+        if (name) $('[name=name]', form).value = name;
         $('.geo-status', form).textContent = 'Map location set.'; $('.geo-list', form).innerHTML = '';
       }
       if (o.onClick) o.onClick(e, form);
     });
   }
   const geoOf = v => (v.lat !== '' && v.lng !== '' && isFinite(+v.lat) && isFinite(+v.lng)) ? { lat: +v.lat, lng: +v.lng } : { lat: null, lng: null };
+  // If no location was picked, take the best match for the name, so the stop still lands on the map.
+  async function geoOrFind(v, t) {
+    const g = geoOf(v);
+    if (g.lat != null) return g;
+    try { const r = await findPlaces(v.name, t); if (r[0]) return { lat: r[0].lat, lng: r[0].lng }; } catch (e) { /* stays unlocated */ }
+    return g;
+  }
   const byId = (arr, id) => arr.find(x => x.id === id);
   const dayOpts = t => tripDays(t).map((d, i) => [i, 'Day ' + (i + 1) + (d ? ' · ' + DOW[d.getDay()] + ', ' + dShort(d) : '')]);
 
@@ -627,8 +757,8 @@
         { k: 'note', l: 'Note', v: s.note, p: 'Main entrance' },
         { k: 'img', l: 'Photo link (optional)', v: s.img, p: 'https://…' }
       ],
-      onSave(v) {
-        Object.assign(s, { name: v.name, day: +v.day, time: v.time, mins: Math.round(num(v.mins)), cost: num(v.cost), note: v.note, img: v.img }, geoOf(v));
+      async onSave(v) {
+        Object.assign(s, { name: v.name, day: +v.day, time: v.time, mins: Math.round(num(v.mins)), cost: num(v.cost), note: v.note, img: v.img }, await geoOrFind(v, t));
         if (isNew) {
           s.id = Store.uid();
           const mine = t.stops.filter(x => x.day === s.day);
@@ -726,8 +856,8 @@
         { k: 'cat', l: 'Kind', t: 'select', v: p.cat, o: [['Sights', 'Sights'], ['Food', 'Food'], ['Shopping', 'Shopping'], ['Other', 'Other']], half: 1 },
         { k: 'img', l: 'Photo link (optional)', v: p.img, p: 'https://…' }
       ],
-      onSave(v) {
-        Object.assign(p, { name: v.name, area: v.area, cat: v.cat, img: v.img }, geoOf(v));
+      async onSave(v) {
+        Object.assign(p, { name: v.name, area: v.area, cat: v.cat, img: v.img }, await geoOrFind(v, t));
         if (isNew) { p.id = Store.uid(); t.places.push(p); }
         commit(t, isNew ? 'Place saved' : 'Place updated');
       },
@@ -911,6 +1041,24 @@
   setRail();
   render();
   started = true;
+
+  // Stops saved without a map location get one from their name, once, a few per visit.
+  (async () => {
+    const t = Store.trip();
+    if (!t) return;
+    const todo = t.stops.filter(x => !hasGeo(x) && !x.geoTried).slice(0, 8);
+    let hit = false;
+    for (const x of todo) {
+      try {
+        const r = await findPlaces(x.name, t);
+        x.geoTried = true;
+        if (r[0]) { x.lat = r[0].lat; x.lng = r[0].lng; hit = true; }
+      } catch (e) { break; }
+      if (!gOn()) await new Promise(r => setTimeout(r, 1100)); // the free search allows one request a second
+    }
+    if (todo.length) Store.save(t);
+    if (hit && modal.hidden) render();
+  })();
 
   // Trips with no cover yet get a suggested photo of the destination, once.
   Store.trips().forEach(async t => {
