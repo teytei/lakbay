@@ -450,8 +450,65 @@
         : empty('notes', 'No notes yet', 'Keep addresses, phone numbers and tips where you can find them fast.'));
   }
 
+  // ---------- Routes screen: any place to any place ----------
+  ui.route = { fromText: '', toText: '', from: null, to: null, html: '', sug: { from: [], to: [] } };
+  function vRoutes(t) {
+    const r = ui.route, mode = ui.routeMode || 'TRANSIT';
+    const side = (k, label, ph) => `<div class="field r-field"><label for="r_${k}">${label}</label>
+        <div class="place-row"><input id="r_${k}" class="r-inp" data-side="${k}" value="${esc(r[k + 'Text'])}" placeholder="${ph}" autocomplete="off" enterkeyhint="search">
+          ${k === 'from' ? `<button type="button" class="btn soft" data-act="rMe">${I.pin}<span>Me</span></button>` : ''}</div>
+        <ul class="geo-list" id="r_${k}_list"></ul></div>`;
+    return head(t, 'Directions') +
+      `<section class="card r-card">${side('from', 'From', 'Apalit, Pampanga')}${side('to', 'To', 'Baguio')}
+        ${seg('routeMode', mode, [['TRANSIT', 'Commute'], ['DRIVE', 'Drive']])}
+        <button class="btn primary block-sm" data-act="rGo">${I.route}<span>Show route</span></button></section>
+      <section class="card r-out" id="rBox"${r.html ? '' : ' hidden'}>${r.html}</section>`;
+  }
+  const rSet = html => { ui.route.html = html; const b = $('#rBox'); if (b) { b.innerHTML = html; b.hidden = !html; } };
+  let rTimer = null, rSeq = 0;
+  document.addEventListener('input', e => {
+    const inp = e.target.closest('.r-inp');
+    if (!inp) return;
+    const k = inp.dataset.side, r = ui.route, q = inp.value.trim(), mine = ++rSeq;
+    r[k + 'Text'] = inp.value; r[k] = null;
+    clearTimeout(rTimer);
+    const ul = $('#r_' + k + '_list');
+    if (q.length < 3) { ul.innerHTML = ''; return; }
+    rTimer = setTimeout(async () => {
+      const list = await suggestPlaces(q, null);
+      if (mine !== rSeq) return;
+      r.sug[k] = list;
+      ul.innerHTML = list.map((x, i) => `<li><button type="button" data-act="rPick" data-side="${k}" data-i="${i}">${I.pin}<span>${esc(x.label)}</span></button></li>`).join('');
+    }, 350);
+  });
+  async function rResolve(k) {
+    const r = ui.route;
+    if (r[k]) return r[k];
+    const q = (r[k + 'Text'] || '').trim();
+    if (!q) return null;
+    const res = await findPlaces(q, null);
+    if (res[0]) { r[k] = { lat: res[0].lat, lng: res[0].lng }; return r[k]; }
+    return null;
+  }
+  async function rGo() {
+    const r = ui.route, mode = ui.routeMode || 'TRANSIT';
+    if (!r.fromText.trim() || !r.toText.trim()) return rSet('<p class="route-msg">Fill in both From and To.</p>');
+    rSet('<p class="route-msg">Looking up the route…</p>');
+    try {
+      const from = await rResolve('from'), to = await rResolve('to');
+      if (!from || !to) return rSet(`<p class="route-msg">Could not find "${esc(!from ? r.fromText : r.toText)}". Add the town or province and try again.</p>`);
+      const link = `<a class="btn soft block-sm" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(from.lat + ',' + from.lng)}&destination=${encodeURIComponent(to.lat + ',' + to.lng)}&travelmode=${mode === 'DRIVE' ? 'driving' : 'transit'}">${I.pin}<span>Open in Google Maps</span></a>`;
+      if (!gOn()) return rSet('<p class="route-msg">Step-by-step routes need Google Maps.</p>' + link);
+      const route = await computeRoute(from, to, new Date(Date.now() + 60000), mode);
+      if (!route && mode === 'TRANSIT') return rSet('<p class="route-msg">Google has no public transport data for this trip. This is common in the Philippines. Try Drive for the road distance and time, or Open in Google Maps.</p>' + link);
+      rSet((mode === 'DRIVE' ? driveHTML(route) : routeHTML(route)) + link);
+    } catch (e) {
+      rSet(`<p class="route-msg">${routeError(e)}</p>`);
+    }
+  }
+
   const GROUPS = {
-    plan: ['planSeg', [['days', 'Days', vItin], ['map', 'Map', vMap], ['saved', 'Saved', vPlaces]]],
+    plan: ['planSeg', [['days', 'Days', vItin], ['map', 'Map', vMap], ['saved', 'Saved', vPlaces], ['routes', 'Routes', vRoutes]]],
     budget: ['budgetSeg', [['spending', 'Spending', vBudget], ['bookings', 'Bookings', vBookings]]],
     prep: ['prepSeg', [['checklist', 'Checklist', vChecklist], ['notes', 'Notes', vNotes]]]
   };
@@ -630,21 +687,39 @@
     }
     return { when: d, sample };
   }
-  async function transitRoute(from, to, when) {
-    const key = [from.lat, from.lng, to.lat, to.lng, when.toISOString().slice(0, 16)].join(',');
-    if (routeCache[key]) return routeCache[key];
+  async function computeRoute(from, to, when, mode) {
+    const key = [mode, from.lat, from.lng, to.lat, to.lng, when.toISOString().slice(0, 15)].join(',');
+    if (routeCache[key] !== undefined) return routeCache[key];
     const pt = x => ({ location: { latLng: { latitude: x.lat, longitude: x.lng } } });
+    const body = { origin: pt(from), destination: pt(to), travelMode: mode, languageCode: 'en', units: 'METRIC' };
+    if (mode === 'TRANSIT') body.departureTime = when.toISOString();
     const r = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json', 'X-Goog-Api-Key': GKEY,
-        'X-Goog-FieldMask': 'routes.duration,routes.distanceMeters,routes.legs.steps.travelMode,routes.legs.steps.staticDuration,routes.legs.steps.distanceMeters,routes.legs.steps.transitDetails,routes.travelAdvisory.transitFare,routes.localizedValues'
+        'X-Goog-FieldMask': 'routes.duration,routes.distanceMeters,routes.legs.steps.travelMode,routes.legs.steps.staticDuration,routes.legs.steps.distanceMeters,routes.legs.steps.transitDetails,routes.legs.steps.navigationInstruction,routes.travelAdvisory.transitFare,routes.localizedValues'
       },
-      body: JSON.stringify({ origin: pt(from), destination: pt(to), travelMode: 'TRANSIT', departureTime: when.toISOString(), languageCode: 'en', units: 'METRIC' })
+      body: JSON.stringify(body)
     });
     if (!r.ok) { const e = new Error('routes ' + r.status); e.status = r.status; throw e; }
     const d = await r.json();
     return (routeCache[key] = (d.routes && d.routes[0]) || null);
+  }
+  const transitRoute = (from, to, when) => computeRoute(from, to, when, 'TRANSIT');
+  // What to tell the person when Google turns a route request down.
+  const routeError = e => e && e.status === 403
+    ? 'Google refused this request for the map key (403). In Google Cloud, the key must allow Routes API and the website https://teytei.github.io/* . Open in Google Maps still works.'
+    : 'Could not load the route. Check your connection.';
+  function driveHTML(route) {
+    if (!route) return '<p class="route-msg">Google found no road route for this.</p>';
+    const steps = [];
+    (route.legs || []).forEach(leg => (leg.steps || []).forEach(st => {
+      const txt = st.navigationInstruction && st.navigationInstruction.instructions;
+      if (txt && (st.distanceMeters || 0) >= 1500) steps.push({ txt, m: st.distanceMeters });
+    }));
+    return `<div class="route-sum"><b>${dur(Math.round(secs(route.duration) / 60)) || '1m'}</b><span>${meters(route.distanceMeters || 0)} by road · traffic not included</span></div>
+      <ol class="route-steps">${steps.slice(0, 14).map(x => `<li class="walk"><span class="dotw"></span><div><b>${esc(x.txt)}</b><small>${meters(x.m)}</small></div></li>`).join('')}</ol>
+      ${steps.length > 14 ? '<p class="route-note">Only the longer stretches are listed. Open in Google Maps for turn-by-turn.</p>' : ''}`;
   }
   const secs = v => parseInt(v, 10) || 0;
   const meters = m => m >= 1000 ? (m / 1000).toFixed(1) + ' km' : Math.round(m / 10) * 10 + ' m';
@@ -713,7 +788,7 @@
             box.innerHTML = routeHTML(route) + (route && dep.sample ? `<p class="route-note">Times are from next ${['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][dep.when.getDay()]}'s timetable, leaving ${t12(String(dep.when.getHours()).padStart(2, '0') + ':' + String(dep.when.getMinutes()).padStart(2, '0'))}. Check again close to the trip.</p>` : '');
           } catch (e) {
             if (me !== seq) return;
-            box.innerHTML = `<p class="route-msg">${e.status === 403 ? 'Directions are not turned on for this map key yet (Routes API).' : 'Could not load the rides. Check your connection.'} Open in Google Maps still works.</p>`;
+            box.innerHTML = `<p class="route-msg">${routeError(e)}</p>`;
           }
         };
         form._run = run; run();
@@ -1026,7 +1101,7 @@
   const A = {
     noop() {},
     go(el) { const o = OLD[el.dataset.tab]; if (o) { ui[o[1]] = o[2]; location.hash = o[0]; } else location.hash = el.dataset.tab; },
-    seg(el) { ui[el.dataset.name] = el.dataset.v; render(); },
+    seg(el) { ui[el.dataset.name] = el.dataset.v; const again = el.dataset.name === 'routeMode' && ui.route.html; render(); if (again) rGo(); },
     account: accountForm,
     newTrip() { tripForm(null); },
     editTrip(el) { tripForm(byId(Store.trips(), el.dataset.id)); },
@@ -1040,6 +1115,26 @@
     addStop(_, t) { stopForm(t, null); },
     editStop(el, t) { stopForm(t, byId(t.stops, el.dataset.id)); },
     route(el, t) { const s = byId(t.stops, el.dataset.id); if (s) routeForm(t, s); },
+    rGo,
+    async rPick(el) {
+      const k = el.dataset.side, r = ui.route, x = r.sug[k][+el.dataset.i];
+      if (!x) return;
+      $('#r_' + k + '_list').innerHTML = '';
+      $('#r_' + k).value = r[k + 'Text'] = x.label;
+      try { const p = await x.pick(); r[k] = { lat: p.lat, lng: p.lng }; } catch (e) { r[k] = null; }
+    },
+    rMe() {
+      const r = ui.route, inp = $('#r_from');
+      if (!navigator.geolocation) return toast('This device does not share its location.');
+      inp.value = r.fromText = 'Finding where you are…';
+      navigator.geolocation.getCurrentPosition(pos => {
+        r.from = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+        r.fromText = 'My location'; const i = $('#r_from'); if (i) i.value = r.fromText;
+      }, () => {
+        r.from = null; r.fromText = ''; const i = $('#r_from'); if (i) i.value = '';
+        toast('Allow location for this app in your phone settings.');
+      }, { enableHighAccuracy: true, timeout: 12000, maximumAge: 60000 });
+    },
     addExpense(_, t) { expenseForm(t, null); },
     editExpense(el, t) { expenseForm(t, byId(t.expenses, el.dataset.id)); },
     addCat(_, t) { catForm(t, null); },
@@ -1087,6 +1182,7 @@
   });
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && !modal.hidden) return closeModal();
+    if (e.key === 'Enter' && e.target.matches && e.target.matches('.r-inp')) { e.preventDefault(); e.target.blur(); return rGo(); }
     if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[role=button][data-act]')) { e.preventDefault(); run(e); }
   });
   document.addEventListener('change', e => {
