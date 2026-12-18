@@ -15,12 +15,16 @@ create index if not exists lakbay_trips_user_idx on public.lakbay_trips (user_id
 -- publishable key could read every row.
 alter table public.lakbay_trips enable row level security;
 
-drop policy if exists "lakbay read own"   on public.lakbay_trips;
-drop policy if exists "lakbay insert own" on public.lakbay_trips;
-drop policy if exists "lakbay update own" on public.lakbay_trips;
-drop policy if exists "lakbay delete own" on public.lakbay_trips;
+drop policy if exists lakbay_read_own   on public.lakbay_trips;
+drop policy if exists lakbay_insert_own on public.lakbay_trips;
+drop policy if exists lakbay_update_own on public.lakbay_trips;
+drop policy if exists lakbay_delete_own on public.lakbay_trips;
 
-create policy "lakbay read own"   on public.lakbay_trips for select to authenticated using (auth.uid() = user_id);
-create policy "lakbay insert own" on public.lakbay_trips for insert to authenticated with check (auth.uid() = user_id);
-create policy "lakbay update own" on public.lakbay_trips for update to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id);
-create policy "lakbay delete own" on public.lakbay_trips for delete to authenticated using (auth.uid() = user_id);
+create policy lakbay_read_own   on public.lakbay_trips for select to authenticated using (auth.uid() = user_id);
+create policy lakbay_insert_own on public.lakbay_trips for insert to authenticated with check (auth.uid() = user_id);
+create policy lakbay_update_own on public.lakbay_trips for update to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id);
+create policy lakbay_delete_own on public.lakbay_trips for delete to authenticated using (auth.uid() = user_id);
+
+-- Signed-in users may use the table through the API; the policies above
+-- limit each of them to their own rows. Signed-out visitors get nothing.
+grant select, insert, update, delete on public.lakbay_trips to authenticated;
