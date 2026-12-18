@@ -108,10 +108,17 @@ html.rail.inset #rail { padding-top: 172px; }
 html.rail.inset .pill-nav { margin: 0; }
 html.rail #rail a { flex: none; min-height: 62px; border-radius: 24px; font-size: 11px; }
 html.rail .ind { background: var(--mint); border-radius: 24px; }
-@media (max-height: 700px) {
-  html.rail #rail a { min-height: 46px; font-size: 0; gap: 0; }
-  html.rail .pill-nav { border-radius: 24px; padding: 4px; }
-  html.rail.inset #rail { padding-top: calc(10px + env(safe-area-inset-top)); }
+/* Folded Duo: fit all eight tabs below the strip's controls. */
+html.rail.inset #rail a { min-height: 54px; font-size: 10px; gap: 1px; }
+html.rail.inset #rail .pill-nav { gap: 1px; padding: 5px; }
+@media (max-height: 650px) {
+  html.rail.inset #rail a { min-height: 44px; font-size: 0; gap: 0; }
+}
+/* Short screens without the strip (a phone on its side): icons only. */
+@media (max-height: 600px) {
+  html.rail:not(.inset) #rail a { min-height: 44px; font-size: 0; gap: 0; }
+  html.rail:not(.inset) #rail .pill-nav { border-radius: 24px; padding: 4px; }
+  html.rail:not(.inset) #rail { padding-top: calc(10px + env(safe-area-inset-top)); padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
 }
 
 /* ---------- motion: spring-like easing, short distances ---------- */
