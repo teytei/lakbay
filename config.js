@@ -9,5 +9,5 @@ window.LAKBAY_CONFIG = {
 
   // Google Maps. Leave empty to use the free OpenStreetMap map.
   // Paste a browser key that is restricted to this site's address in Google Cloud.
-  googleMapsKey: ''
+  googleMapsKey: 'AIzaSyDF_6udEkCCojWgETD9hkr2K6Qj8DPGW60'
 };
