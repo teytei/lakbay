@@ -191,6 +191,7 @@
         <div class="stop-t">${I.clock}<span>${t12(s.time)}${s.mins ? ' · ' + dur(s.mins) : ''}</span></div>
         <div class="stop-n">${esc(s.name)}</div>
         <div class="stop-m"><span>${s.note ? I.link + esc(s.note) : ''}</span><b>${s.cost ? money(s.cost, t.localSym) : 'Free'}</b></div>
+        <button class="go-btn" data-act="route" data-id="${s.id}">${I.route}<span>How to get there</span></button>
       </div>
       <button class="grip" data-act="noop" aria-label="Drag to reorder">${I.grip}</button></li>`;
   }
@@ -543,7 +544,7 @@
       <div class="sheet-h"><h2>${esc(o.title)}</h2><button type="button" class="icon-btn" data-close aria-label="Close">${I.x}</button></div>
       <div class="sheet-b">${o.html || ''}${(o.fields || []).map(field).join('')}<p class="form-err" role="alert" hidden></p></div>
       <div class="sheet-f">${o.onDelete ? '<button type="button" class="btn danger" data-del>Delete</button>' : ''}<span class="grow"></span>
-        <button type="button" class="btn ghost" data-close>Cancel</button>${o.onSave ? `<button class="btn primary">${esc(o.save || 'Save')}</button>` : ''}</div></form>`;
+        <button type="button" class="btn ghost" data-close>${o.onSave ? 'Cancel' : 'Close'}</button>${o.onSave ? `<button class="btn primary">${esc(o.save || 'Save')}</button>` : ''}</div></form>`;
     modal.hidden = false;
     const form = $('form', modal), err = $('.form-err', form);
     if (o.init) o.init(form);
@@ -614,6 +615,115 @@
     });
   }
   const geoOf = v => (v.lat !== '' && v.lng !== '' && isFinite(+v.lat) && isFinite(+v.lng)) ? { lat: +v.lat, lng: +v.lng } : { lat: null, lng: null };
+  // ---------- How to get there (Google Routes API, public transport) ----------
+  const routeCache = {};
+  // Timetables only reach about 100 days ahead, so a far-off trip day is looked up on the same weekday of the coming week.
+  function departFor(t, s, prev) {
+    const day = tripDays(t)[s.day], hm = (prev && prev.time ? addMins(prev.time, prev.mins || 0) : s.time) || '09:00';
+    const p = hm.split(':').map(Number), now = new Date();
+    let d = day ? new Date(day.getFullYear(), day.getMonth(), day.getDate(), p[0], p[1]) : null, sample = false;
+    if (!d || d < now || (d - now) / 864e5 > 90) {
+      const wd = day ? day.getDay() : now.getDay();
+      d = new Date(now.getFullYear(), now.getMonth(), now.getDate(), p[0], p[1]);
+      do { d.setDate(d.getDate() + 1); } while (d.getDay() !== wd);
+      sample = true;
+    }
+    return { when: d, sample };
+  }
+  async function transitRoute(from, to, when) {
+    const key = [from.lat, from.lng, to.lat, to.lng, when.toISOString().slice(0, 16)].join(',');
+    if (routeCache[key]) return routeCache[key];
+    const pt = x => ({ location: { latLng: { latitude: x.lat, longitude: x.lng } } });
+    const r = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json', 'X-Goog-Api-Key': GKEY,
+        'X-Goog-FieldMask': 'routes.duration,routes.distanceMeters,routes.legs.steps.travelMode,routes.legs.steps.staticDuration,routes.legs.steps.distanceMeters,routes.legs.steps.transitDetails,routes.travelAdvisory.transitFare,routes.localizedValues'
+      },
+      body: JSON.stringify({ origin: pt(from), destination: pt(to), travelMode: 'TRANSIT', departureTime: when.toISOString(), languageCode: 'en', units: 'METRIC' })
+    });
+    if (!r.ok) { const e = new Error('routes ' + r.status); e.status = r.status; throw e; }
+    const d = await r.json();
+    return (routeCache[key] = (d.routes && d.routes[0]) || null);
+  }
+  const secs = v => parseInt(v, 10) || 0;
+  const meters = m => m >= 1000 ? (m / 1000).toFixed(1) + ' km' : Math.round(m / 10) * 10 + ' m';
+  function routeHTML(route) {
+    if (!route) return '<p class="route-msg">Google has no public transport route for this. Try Open in Google Maps for other ways to go.</p>';
+    // Merge the many small walking steps between rides into one line each.
+    const parts = [];
+    (route.legs || []).forEach(leg => (leg.steps || []).forEach(st => {
+      const last = parts[parts.length - 1];
+      if (st.transitDetails) parts.push({ ride: st.transitDetails, secs: secs(st.staticDuration) });
+      else if (last && !last.ride) { last.secs += secs(st.staticDuration); last.m += st.distanceMeters || 0; }
+      else parts.push({ secs: secs(st.staticDuration), m: st.distanceMeters || 0 });
+    }));
+    const fare = route.localizedValues && route.localizedValues.transitFare && route.localizedValues.transitFare.text;
+    const total = Math.round(secs(route.duration) / 60);
+    return `<div class="route-sum"><b>${dur(total) || '1m'}</b><span>${parts.filter(p => p.ride).length} ${parts.filter(p => p.ride).length === 1 ? 'ride' : 'rides'}${fare ? ' · ' + esc(fare) : ''}</span></div>
+      <ol class="route-steps">${parts.filter(p => p.ride || p.secs >= 60).map(p => {
+        if (!p.ride) return `<li class="walk"><span class="dotw"></span><div><b>Walk ${dur(Math.max(1, Math.round(p.secs / 60)))}</b><small>${meters(p.m)}</small></div></li>`;
+        const d = p.ride, line = d.transitLine || {}, veh = (line.vehicle && line.vehicle.name && line.vehicle.name.text) || 'Ride';
+        const lv = d.localizedValues || {}, dep = lv.departureTime && lv.departureTime.time && lv.departureTime.time.text, arr = lv.arrivalTime && lv.arrivalTime.time && lv.arrivalTime.time.text;
+        const sd = d.stopDetails || {}, color = /^#[0-9a-f]{6}$/i.test(line.color || '') ? line.color : '#0a7a5c', ink = /^#[0-9a-f]{6}$/i.test(line.textColor || '') ? line.textColor : '#ffffff';
+        return `<li class="ride"><span class="line-badge" style="background:${color};color:${ink}">${esc(line.nameShort || line.name || veh)}</span>
+          <div><b>${esc(veh)}${line.nameShort && line.name ? ' · ' + esc(line.name) : ''}</b>
+          <small>Board at <strong>${esc((sd.departureStop || {}).name || '')}</strong>${dep ? ' · ' + esc(dep) : ''}</small>
+          <small>Get off at <strong>${esc((sd.arrivalStop || {}).name || '')}</strong>${arr ? ' · ' + esc(arr) : ''}</small>
+          <small>${d.stopCount ? d.stopCount + (d.stopCount === 1 ? ' stop' : ' stops') + ' · ' : ''}${dur(Math.max(1, Math.round(p.secs / 60)))}${d.headsign ? ' · toward ' + esc(d.headsign) : ''}</small></div></li>`;
+      }).join('')}</ol>`;
+  }
+  function routeForm(t, s) {
+    const mine = t.stops.filter(x => x.day === s.day), i = mine.indexOf(s), prev = i > 0 ? mine[i - 1] : null;
+    const canPrev = prev && hasGeo(prev);
+    let from = canPrev ? 'prev' : 'me', seq = 0;
+    const link = o => 'https://www.google.com/maps/dir/?api=1' + (o ? '&origin=' + encodeURIComponent(gPoint(o)) : '') + '&destination=' + encodeURIComponent(gPoint(s)) + '&travelmode=transit';
+    openForm({
+      title: 'Getting to ' + s.name,
+      html: `<div class="field"><span class="lab">From</span><div class="seg" role="group">
+          ${canPrev ? `<button type="button" data-from="prev">${esc(prev.name)}</button>` : ''}<button type="button" data-from="me">Where I am now</button></div></div>
+        <div class="route-box" id="routeBox"></div>
+        <a class="btn soft block-sm" id="routeLink" target="_blank" rel="noopener">${I.pin}<span>Open in Google Maps</span></a>`,
+      init(form) {
+        const box = $('#routeBox', form);
+        const run = async () => {
+          const me = ++seq;
+          $$('[data-from]', form).forEach(b => b.classList.toggle('on', b.dataset.from === from));
+          $('#routeLink', form).href = link(from === 'prev' ? prev : null);
+          if (!hasGeo(s)) { box.innerHTML = '<p class="route-msg">This stop has no map location yet. Edit it and pick a place first.</p>'; return; }
+          if (!gOn()) { box.innerHTML = '<p class="route-msg">Step-by-step rides need Google Maps. Open in Google Maps shows them.</p>'; return; }
+          let origin = prev;
+          if (from === 'me') {
+            box.innerHTML = '<p class="route-msg">Finding where you are…</p>';
+            try {
+              const pos = await new Promise((ok, no) => navigator.geolocation ? navigator.geolocation.getCurrentPosition(ok, no, { enableHighAccuracy: true, timeout: 12000, maximumAge: 60000 }) : no(new Error('none')));
+              origin = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+            } catch (e) {
+              if (me === seq) box.innerHTML = '<p class="route-msg">Lakbay could not get your location. Allow location for this app in your phone settings, or use Open in Google Maps.</p>';
+              return;
+            }
+          }
+          if (me !== seq) return;
+          const dep = from === 'me' ? { when: new Date(Date.now() + 60000), sample: false } : departFor(t, s, prev);
+          box.innerHTML = '<p class="route-msg">Looking up rides…</p>';
+          try {
+            const route = await transitRoute(origin, s, dep.when);
+            if (me !== seq) return;
+            box.innerHTML = routeHTML(route) + (route && dep.sample ? `<p class="route-note">Times are from next ${['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][dep.when.getDay()]}'s timetable, leaving ${t12(String(dep.when.getHours()).padStart(2, '0') + ':' + String(dep.when.getMinutes()).padStart(2, '0'))}. Check again close to the trip.</p>` : '');
+          } catch (e) {
+            if (me !== seq) return;
+            box.innerHTML = `<p class="route-msg">${e.status === 403 ? 'Directions are not turned on for this map key yet (Routes API).' : 'Could not load the rides. Check your connection.'} Open in Google Maps still works.</p>`;
+          }
+        };
+        form._run = run; run();
+      },
+      onClick(e, form) {
+        const b = e.target.closest('[data-from]');
+        if (b && b.dataset.from !== from) { from = b.dataset.from; form._run(); }
+      }
+    });
+  }
+
   // If no location was picked, take the best match for the name, so the stop still lands on the map.
   async function geoOrFind(v, t) {
     const g = geoOf(v);
@@ -928,6 +1038,7 @@
     },
     addStop(_, t) { stopForm(t, null); },
     editStop(el, t) { stopForm(t, byId(t.stops, el.dataset.id)); },
+    route(el, t) { const s = byId(t.stops, el.dataset.id); if (s) routeForm(t, s); },
     addExpense(_, t) { expenseForm(t, null); },
     editExpense(el, t) { expenseForm(t, byId(t.expenses, el.dataset.id)); },
     addCat(_, t) { catForm(t, null); },
