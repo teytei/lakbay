@@ -41,7 +41,7 @@
       ({ id: uid(), day, time, mins, name, note, cost, lat, lng });
     const item = (group, text) => ({ id: uid(), group, text, done: false });
     return newTrip({
-      id: SEED_ID, name: 'Taiwan', flag: '🇹🇼', sample: true,
+      id: SEED_ID, name: 'Taiwan', flag: '🇹🇼', sample: true, kind: 'abroad', country: 'TW', curCode: 'TWD',
       startDate: '2027-02-12', endDate: '2027-02-15',
       budget: 45000, travelers: 2, localSym: 'NT$', rate: 1.8,
       dayLabels: ['Taipei City', '', '', ''],
@@ -93,6 +93,14 @@
     state.trips.push(t);
     state.currentTripId = t.id;
   }
+
+  // Trips saved before the destination dropdowns existed: work out their country and currency from the name.
+  state.trips.forEach(t => {
+    if (t.kind || !window.Geo) return;
+    const c = Geo.countries.find(x => x.name === t.name);
+    if (c) { t.kind = 'abroad'; t.country = c.code; t.curCode = c.cur; }
+    else if (t.localSym === '₱' || Geo.phPlaces.some(p => p.name === t.name)) { t.kind = 'local'; t.country = 'PH'; t.curCode = 'PHP'; }
+  });
 
   function saveLocal() {
     try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { /* ignore */ }
@@ -193,6 +201,8 @@
       if (t) { t.updatedAt = Date.now(); delete t.sample; }
       saveLocal(); schedulePush();
     },
+    // Save without marking the trip as edited by hand (used for automatic touches like a suggested cover).
+    save(t) { if (t) t.updatedAt = Date.now(); saveLocal(); schedulePush(); },
     onChange(fn) { listeners.push(fn); },
     sync: {
       configured: () => !!sb,

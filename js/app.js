@@ -7,7 +7,9 @@
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c =>
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const safeUrl = u => /^https?:\/\//i.test(String(u || '').trim()) ? String(u).trim() : '';
+  const imgSrc = u => safeUrl(u) || (/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(String(u || '')) ? u : '');
   const num = v => { const n = parseFloat(v); return isFinite(n) ? n : 0; };
+  const isLocal = t => t.kind === 'local' || t.curCode === 'PHP';
 
   const DAY_COLORS = ['#0a7a5c', '#e0742a', '#7a5ad6', '#1c79d0', '#c2416b', '#8a8a12', '#0f97a6'];
   const dayColor = d => DAY_COLORS[d % DAY_COLORS.length];
@@ -122,8 +124,8 @@
   const seg = (name, cur, items) => `<div class="seg" role="tablist">${items.map(([v, l]) =>
     `<button role="tab" aria-selected="${v === cur}" class="${v === cur ? 'on' : ''}" data-act="seg" data-name="${name}" data-v="${esc(v)}">${esc(l)}</button>`).join('')}</div>`;
   const empty = (icon, title, text) => `<div class="empty">${I[icon]}<b>${esc(title)}</b><p>${esc(text)}</p></div>`;
-  const thumb = (img, icon) => safeUrl(img)
-    ? `<img src="${esc(safeUrl(img))}" alt="" loading="lazy" referrerpolicy="no-referrer">`
+  const thumb = (img, icon) => imgSrc(img)
+    ? `<img src="${esc(imgSrc(img))}" alt="" loading="lazy" referrerpolicy="no-referrer">`
     : I[icon];
 
   // ---------- Trips ----------
@@ -140,7 +142,7 @@
     };
     const hero = t => `<article class="card trip-hero">
       <div class="hero-img" data-act="openTrip" data-id="${t.id}" role="button" tabindex="0" aria-label="Open ${esc(t.name)}">
-        ${safeUrl(t.img) ? `<img src="${esc(safeUrl(t.img))}" alt="" referrerpolicy="no-referrer">` : ''}
+        ${imgSrc(t.img) ? `<img src="${esc(imgSrc(t.img))}" alt="" referrerpolicy="no-referrer">` : ''}
         ${count(t) ? `<span class="chip dark">${I.clock}${esc(count(t))}</span>` : ''}
         <div class="hero-txt"><h2>${esc(t.flag ? t.flag + ' ' : '')}${esc(t.name)}</h2>
           <p>${I.itinerary}${esc(tripRange(t))} · ${tripDays(t).length} ${tripDays(t).length === 1 ? 'day' : 'days'}</p></div>
@@ -273,8 +275,10 @@
       (exp.length
         ? `<ul class="card rows">${exp.map(e => { const c = catOf(e.catId); return `<li data-act="editExpense" data-id="${e.id}" role="button" tabindex="0"><span class="tile k-${esc(c.icon)}">${I[c.icon] || I.dot}</span><span class="grow"><span>${esc(e.note || c.name)}</span><small>${esc(c.name)}${e.date ? ' · ' + dFull(e.date) : ''}</small></span><b class="n">${php(e.php)}</b></li>`; }).join('')}</ul>`
         : empty('budget', 'No expenses yet', 'Log what you pay and the remaining budget updates itself.')) +
-      `<div class="rate"><span>${I.budget}${esc(t.localSym)}1 = ₱${num(t.rate).toFixed(2)}</span><button class="link" data-act="editRate">Edit rate</button></div>
-      <p class="hint left">Stops in the itinerary add up to ${esc(money(stopsLocal, t.localSym))}, about ${php(stopsLocal * num(t.rate))}.</p>`;
+      (isLocal(t)
+        ? `<p class="hint left">Stops in the itinerary add up to ${php(stopsLocal)}.</p>`
+        : `<div class="rate"><span>${I.budget}${esc(t.localSym)}1 = ₱${num(t.rate)}</span><span class="rate-acts">${t.curCode ? '<button class="link" data-act="refreshRate">Get today’s rate</button>' : ''}<button class="link" data-act="editRate">Edit</button></span></div>
+      <p class="hint left">Stops in the itinerary add up to ${esc(money(stopsLocal, t.localSym))}, about ${php(stopsLocal * num(t.rate))}.</p>`);
   }
 
   // ---------- Bookings ----------
@@ -424,8 +428,10 @@
         <button type="button" class="btn ghost" data-close>Cancel</button>${o.onSave ? `<button class="btn primary">${esc(o.save || 'Save')}</button>` : ''}</div></form>`;
     modal.hidden = false;
     const form = $('form', modal), err = $('.form-err', form);
-    const first = $('input:not([type=hidden]),select,textarea', form);
-    if (first && !('ontouchstart' in window)) first.focus();
+    if (o.init) o.init(form);
+    form.addEventListener('change', e => { if (o.onChange) o.onChange(e, form); });
+    const first = $('input:not([type=hidden]):not([type=file]),select,textarea', form);
+    if (first && !o.html && !('ontouchstart' in window)) first.focus();
     form.addEventListener('submit', async e => {
       e.preventDefault();
       if (!o.onSave) return;
@@ -472,26 +478,121 @@
   // ---------- forms per item ----------
   function tripForm(t) {
     const isNew = !t; t = t || {};
+    const byName = Geo.countries.find(c => c.name === t.name);
+    const st = {
+      kind: t.kind || (byName ? 'abroad' : 'local'),
+      country: t.country || (byName ? byName.code : ''),
+      place: '', img: t.img || '', auto: isNew || !!t.imgAuto || !t.img,
+      rate: t.rate || 0, rateNote: '', seq: 0
+    };
+    if (st.kind === 'local' && t.name) st.place = Geo.phPlaces.some(p => p.name === t.name) ? t.name : '__other';
+    const opt = (v, l, cur) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(l)}</option>`;
     openForm({
       title: isNew ? 'New trip' : 'Edit trip',
-      fields: [
-        { k: 'name', l: 'Destination', v: t.name, req: 1, p: 'Taiwan' },
-        { k: 'flag', l: 'Flag emoji (optional)', v: t.flag, p: '🇹🇼', half: 1 },
-        { k: 'travelers', l: 'Travelers', t: 'number', v: t.travelers || 1, half: 1 },
-        { k: 'startDate', l: 'First day', t: 'date', v: t.startDate, half: 1 },
-        { k: 'endDate', l: 'Last day', t: 'date', v: t.endDate, half: 1 },
-        { k: 'budget', l: 'Trip budget in pesos', t: 'number', v: t.budget || '', p: '45000' },
-        { k: 'localSym', l: 'Local currency symbol', v: t.localSym || '', p: 'NT$', half: 1 },
-        { k: 'rate', l: 'Pesos per 1 local unit', t: 'number', v: t.rate || '', p: '1.80', half: 1 },
-        { k: 'img', l: 'Cover photo link (optional)', v: t.img, p: 'https://…' }
-      ],
+      html: `<div class="field"><span class="lab">Where to</span>
+          <div class="seg" role="group"><button type="button" data-kind="local">Philippines</button><button type="button" data-kind="abroad">Abroad</button></div></div>
+        <div class="field" data-for="abroad"><label for="f_country">Country</label>
+          <select id="f_country" name="country">${opt('', 'Choose a country', st.country)}${Geo.countries.map(c => opt(c.code, c.flag + '  ' + c.name, st.country)).join('')}</select></div>
+        <div class="field" data-for="local"><label for="f_place">Place</label>
+          <select id="f_place" name="place">${opt('', 'Choose a place', st.place)}${Geo.phPlaces.map(p => opt(p.name, p.name, st.place)).join('')}${opt('__other', 'Other place…', st.place)}</select></div>
+        <div class="field" data-for="other"><label for="f_other">Place name</label>
+          <input id="f_other" name="other" value="${esc(st.place === '__other' ? t.name : '')}" placeholder="Type the place" autocomplete="off"></div>
+        <div class="field half"><label for="f_startDate">First day</label><input id="f_startDate" name="startDate" type="date" value="${esc(t.startDate || '')}"></div>
+        <div class="field half"><label for="f_endDate">Last day</label><input id="f_endDate" name="endDate" type="date" value="${esc(t.endDate || '')}"></div>
+        <div class="field half"><label for="f_travelers">Travelers</label><input id="f_travelers" name="travelers" type="number" inputmode="numeric" min="1" value="${esc(t.travelers || 1)}"></div>
+        <div class="field half"><label for="f_budget">Budget in pesos</label><input id="f_budget" name="budget" type="number" inputmode="decimal" step="any" value="${esc(t.budget || '')}" placeholder="45000"></div>
+        <div class="field" data-for="abroad"><span class="lab">Currency</span><p class="cur-line" id="curLine"></p></div>
+        <div class="field"><span class="lab">Cover photo</span>
+          <div class="cover-prev" id="coverPrev"></div>
+          <div class="cover-acts"><label class="btn soft"><input type="file" id="f_file" accept="image/*" hidden>${I.edit}<span>Choose my own</span></label>
+            <button type="button" class="btn ghost" data-suggest>Suggest one</button></div></div>`,
+      init(form) {
+        const show = () => {
+          const other = st.kind === 'local' && $('#f_place', form).value === '__other';
+          $$('[data-for]', form).forEach(el => { const f = el.dataset.for; el.hidden = f === 'other' ? !other : f !== st.kind; });
+          $$('[data-kind]', form).forEach(b => b.classList.toggle('on', b.dataset.kind === st.kind));
+        };
+        const title = () => {
+          if (st.kind === 'abroad') { const c = Geo.country($('#f_country', form).value); return c ? c.city : ''; }
+          const v = $('#f_place', form).value;
+          if (v === '__other') return $('#f_other', form).value.trim();
+          const p = Geo.phPlaces.find(x => x.name === v); return p ? p.title : '';
+        };
+        const paint = msg => {
+          const src = imgSrc(st.img);
+          $('#coverPrev', form).innerHTML = (src ? `<img src="${esc(src)}" alt="" referrerpolicy="no-referrer">` : '') + (msg ? `<span>${esc(msg)}</span>` : '');
+        };
+        const suggest = async () => {
+          const q = title(), mine = ++st.seq;
+          if (!q) { st.img = ''; return paint('Pick a destination to get a cover photo.'); }
+          paint('Looking for a photo…');
+          const url = await Geo.cover(q);
+          if (mine !== st.seq) return;
+          st.img = url || ''; st.auto = true;
+          paint(url ? '' : url === null ? 'Could not reach the photo service. Tap Suggest one to try again.' : 'No photo found. The trip will use a color cover, or choose your own.');
+        };
+        const currency = async () => {
+          const c = Geo.country($('#f_country', form).value), line = $('#curLine', form);
+          if (!c) { line.textContent = 'Set automatically from the country.'; return; }
+          line.textContent = c.cur + ' (' + c.sym.trim() + ') · getting today’s rate…';
+          try {
+            const r = await Geo.rate(c.cur);
+            if (Geo.country($('#f_country', form).value) !== c) return;
+            st.rate = r.rate; line.textContent = c.cur + ' · ' + c.sym + '1 = ₱' + r.rate + (r.date ? ' · rate of ' + r.date : '');
+          } catch (e) {
+            if (!(t.country === c.code && t.rate)) st.rate = 0;
+            line.textContent = c.cur + ' (' + c.sym.trim() + ') · could not get the rate now. Set it later in Budget.';
+          }
+        };
+        st.refresh = (what) => { show(); if (what !== 'kind' || st.kind === 'abroad') currency(); if (st.auto) suggest(); };
+        st.suggest = suggest; st.paint = paint;
+        show(); paint(st.img ? '' : 'Pick a destination to get a cover photo.');
+        if (st.kind === 'abroad') currency();
+        if (st.auto && !st.img && title()) suggest();
+      },
+      onClick(e, form) {
+        const k = e.target.closest('[data-kind]');
+        if (k && k.dataset.kind !== st.kind) { st.kind = k.dataset.kind; st.refresh('kind'); }
+        if (e.target.closest('[data-suggest]')) st.suggest();
+      },
+      onChange(e, form) {
+        if (e.target.id === 'f_country' || e.target.id === 'f_place' || e.target.id === 'f_other') st.refresh('dest');
+        if (e.target.id === 'f_file' && e.target.files[0]) {
+          shrinkImage(e.target.files[0]).then(url => { st.seq++; st.img = url; st.auto = false; st.paint(''); })
+            .catch(() => st.paint('That file could not be read as a photo.'));
+        }
+      },
       onSave(v) {
+        const c = Geo.country(v.country);
+        let name = '';
+        if (st.kind === 'abroad') { if (!c) return 'Choose a country.'; name = c.name; }
+        else { name = v.place === '__other' ? v.other : v.place; if (!name) return 'Choose a place.'; }
         if (v.startDate && v.endDate && v.endDate < v.startDate) return 'The last day is before the first day.';
-        const patch = { name: v.name, flag: v.flag, travelers: Math.max(1, Math.round(num(v.travelers)) || 1), startDate: v.startDate, endDate: v.endDate || v.startDate, budget: num(v.budget), localSym: v.localSym || '$', rate: num(v.rate) || 1, img: v.img };
+        const abroad = st.kind === 'abroad';
+        const patch = {
+          name, kind: st.kind, country: abroad ? c.code : 'PH', flag: abroad ? c.flag : Geo.flagOf('PH'),
+          curCode: abroad ? c.cur : 'PHP', localSym: abroad ? c.sym : '₱', rate: abroad ? (st.rate || 1) : 1,
+          travelers: Math.max(1, Math.round(num(v.travelers)) || 1), startDate: v.startDate, endDate: v.endDate || v.startDate,
+          budget: num(v.budget), img: st.img, imgAuto: st.auto
+        };
         if (isNew) { const n = Store.newTrip(patch); Store.addTrip(n); ui.tab = 'itinerary'; ui.day = 0; location.hash = 'itinerary'; render(); toast('Trip added'); }
         else { Object.assign(t, patch); commit(t, 'Trip saved'); }
       },
       onDelete: isNew ? null : () => { Store.removeTrip(t); render(); toast('Trip deleted'); }
+    });
+  }
+  // A photo from the phone is made small before it is kept with the trip.
+  function shrinkImage(file) {
+    return new Promise((ok, fail) => {
+      const img = new Image(), url = URL.createObjectURL(file);
+      img.onload = () => {
+        const k = Math.min(1, 1000 / Math.max(img.width, img.height)), c = document.createElement('canvas');
+        c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        URL.revokeObjectURL(url); ok(c.toDataURL('image/jpeg', 0.8));
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); fail(); };
+      img.src = url;
     });
   }
   function stopForm(t, s) {
@@ -526,7 +627,7 @@
       title: isNew ? 'Add expense' : 'Edit expense',
       fields: [
         { k: 'amount', l: 'Amount', t: 'number', v: e.amount || '', req: 1, half: 1 },
-        { k: 'cur', l: 'Currency', t: 'select', v: e.cur, o: [['PHP', 'Pesos (₱)'], ['LOCAL', 'Local (' + t.localSym + ')']], half: 1 },
+        { k: 'cur', l: 'Currency', t: 'select', v: e.cur, o: isLocal(t) ? [['PHP', 'Pesos (₱)']] : [['PHP', 'Pesos (₱)'], ['LOCAL', t.localSym.trim() + ' (' + t.name + ')']], half: 1 },
         { k: 'catId', l: 'Category', t: 'select', v: e.catId, o: t.categories.map(c => [c.id, c.name]) },
         { k: 'note', l: 'What for', v: e.note, p: 'Airport MRT' },
         { k: 'date', l: 'Date', t: 'date', v: e.date }
@@ -686,6 +787,10 @@
       openForm({ title: 'Exchange rate', fields: [{ k: 'localSym', l: 'Local currency symbol', v: t.localSym, req: 1, half: 1 }, { k: 'rate', l: 'Pesos per 1 local unit', t: 'number', v: t.rate, req: 1, half: 1 }],
         onSave(v) { if (num(v.rate) <= 0) return 'Enter a rate above zero.'; t.localSym = v.localSym; t.rate = num(v.rate); commit(t, 'Rate saved'); } });
     },
+    async refreshRate(_, t) {
+      try { const r = await Geo.rate(t.curCode); t.rate = r.rate; commit(t, t.localSym + '1 = ₱' + r.rate); }
+      catch (e) { toast('Could not get the rate. Check your connection.'); }
+    },
     addBooking(_, t) { bookingForm(t, null); },
     editBooking(el, t) { bookingForm(t, byId(t.bookings, el.dataset.id)); },
     addItem(_, t) { itemForm(t, null); },
@@ -748,6 +853,8 @@
     const changed = nowWide !== isWide || railNow !== root.classList.contains('rail') || inset !== root.classList.contains('inset');
     isWide = nowWide;
     root.classList.toggle('rail', railNow); root.classList.toggle('inset', inset); root.classList.toggle('wide', isWide);
+    // Unfolded Duo: the system strip floats over the top of the rail's column, so the tabs start below it.
+    root.classList.toggle('strip', !inset && !portrait && w >= 20 && window.innerHeight >= 480);
     root.style.setProperty('--rail', (inset ? Math.max(w, 72) : 92 + Math.min(w, 60)) + 'px');
     if (changed && started) render(); else moveInd();
     // After a fold, make the browser work out the page size again.
@@ -775,6 +882,20 @@
   setRail();
   render();
   started = true;
+
+  // Trips with no cover yet get a suggested photo of the destination, once.
+  Store.trips().forEach(async t => {
+    if (t.img || t.imgTried) return;
+    const c = t.kind === 'abroad' && Geo.country(t.country), p = Geo.phPlaces.find(x => x.name === t.name);
+    const title = c ? c.city : t.kind === 'local' ? (p ? p.title : t.name) : '';
+    if (!title) return;
+    const url = await Geo.cover(title);
+    if (url === null) return; // offline or busy: try again on the next visit
+    t.imgTried = true;
+    if (url && !t.img) { t.img = url; t.imgAuto = true; }
+    Store.save(t);
+    if (url && modal.hidden) render();
+  });
 
   if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
     // When a new version of the app takes over, load it once, so an update shows without closing the app.

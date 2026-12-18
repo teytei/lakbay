@@ -121,6 +121,11 @@ html.rail.inset #rail .pill-nav { gap: 1px; padding: 5px; }
   html.rail:not(.inset) #rail { padding-top: calc(10px + env(safe-area-inset-top)); padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
 }
 
+/* Unfolded Duo: the system strip floats over the top of the rail's column. Tabs start below it and are a little shorter so all eight fit. */
+html.rail.strip #rail { padding-top: 104px; }
+html.rail.strip #rail .pill-nav { margin: 0; gap: 1px; padding: 5px; }
+html.rail.strip #rail a { min-height: 48px; font-size: 10px; gap: 1px; }
+
 /* ---------- motion: spring-like easing, short distances ---------- */
 @keyframes viewIn { from { opacity: 0; transform: translate(var(--dx, 0), var(--dy, 0)) scale(.985); } to { opacity: 1; transform: none; } }
 @keyframes rise { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: none; } }
@@ -334,10 +339,23 @@ h2 { font-size: 17px; font-weight: 600; }
 .sheet-b { padding: 8px 20px 12px; overflow-y: auto; display: flex; flex-wrap: wrap; gap: 12px; }
 .sheet-f { display: flex; align-items: center; gap: 8px; padding: 12px 20px calc(16px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
 .field { flex: 1 1 100%; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
-.field.half { flex: 1 1 calc(50% - 6px); }
-.field label { font-size: 13.5px; font-weight: 500; color: #40524a; }
+.field.half { flex: 1 1 calc(50% - 6px); max-width: calc(50% - 6px); }
+.field label, .field .lab { font-size: 13.5px; font-weight: 500; color: #40524a; }
 .field input, .field select, .field textarea { width: 100%; min-height: 46px; padding: 10px 12px; border: 1.5px solid #d5e2dc; border-radius: 12px; background: #fff; font-size: 16px; }
 .field textarea { resize: vertical; }
+/* iOS gives date and time fields their own width and height; without this they push out of the form. */
+.field input[type="date"], .field input[type="time"] { -webkit-appearance: none; appearance: none; min-width: 0; max-width: 100%; height: 46px; display: block; text-align: left; }
+.field input::-webkit-date-and-time-value { text-align: left; min-height: 1.3em; }
+.field .seg button { min-height: 40px; }
+.field label.btn { color: var(--green-d); font-size: 14px; font-weight: 600; cursor: pointer; }
+.cur-line { min-height: 46px; display: flex; align-items: center; padding: 8px 12px; border-radius: 12px; background: #f1f7f4; font-size: 14.5px; color: #2c4038; }
+.cover-prev { position: relative; aspect-ratio: 16 / 8; border-radius: 14px; overflow: hidden; display: grid; place-items: center; text-align: center; padding: 12px; color: #fff; font-size: 13.5px;
+  background: radial-gradient(120% 90% at 85% 0%, #f2b25c 0%, transparent 55%), linear-gradient(160deg, #1b6f8f 0%, #0a7a5c 55%, #06513d 100%); }
+.cover-prev img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.cover-prev span { position: relative; background: rgba(6, 30, 23, .55); padding: 6px 12px; border-radius: 999px; max-width: 100%; }
+.cover-acts { display: flex; gap: 8px; flex-wrap: wrap; }
+.cover-acts .btn { min-height: 40px; padding: 0 14px; font-size: 14px; }
+.rate-acts { display: inline-flex; gap: 14px; }
 .field input:focus, .field select:focus, .field textarea:focus { outline: none; border-color: var(--green); box-shadow: 0 0 0 3px var(--mint); }
 .field.check { flex-direction: row; align-items: center; gap: 10px; }
 .field.check input { width: 22px; height: 22px; min-height: 0; accent-color: var(--green); flex: none; }
@@ -355,3 +373,5 @@ code { background: #eef4f1; padding: 1px 6px; border-radius: 6px; font-size: 13.
 
 .toast { position: fixed; left: 0; right: 0; margin: 0 auto; width: fit-content; bottom: calc(84px + env(safe-area-inset-bottom)); z-index: 1100; background: var(--ink); color: #fff; padding: 10px 18px; border-radius: 999px; font-weight: 500; font-size: 14px; box-shadow: 0 10px 30px rgba(0, 0, 0, .25); max-width: calc(100vw - 32px); }
 html.rail .toast { bottom: calc(24px + env(safe-area-inset-bottom)); }
+
+@media (min-width: 600px) { .sheet-f { padding-bottom: 16px; } }
