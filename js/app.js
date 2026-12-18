@@ -1,0 +1,700 @@
+// Lakbay UI: renders the eight tabs and handles every action.
+(function () {
+  'use strict';
+
+  const $ = (s, r) => (r || document).querySelector(s);
+  const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const safeUrl = u => /^https?:\/\//i.test(String(u || '').trim()) ? String(u).trim() : '';
+  const num = v => { const n = parseFloat(v); return isFinite(n) ? n : 0; };
+
+  const DAY_COLORS = ['#0a7a5c', '#e0742a', '#7a5ad6', '#1c79d0', '#c2416b', '#8a8a12', '#0f97a6'];
+  const dayColor = d => DAY_COLORS[d % DAY_COLORS.length];
+  const TABS = [
+    ['trips', 'Trips'], ['itinerary', 'Itinerary'], ['map', 'Map'], ['budget', 'Budget'],
+    ['bookings', 'Bookings'], ['checklist', 'Checklist'], ['places', 'Places'], ['notes', 'Notes']
+  ];
+  const BOOK_TYPES = { flight: ['Flight', 'plane'], hotel: ['Hotel', 'bed'], ticket: ['Ticket', 'ticket'], transport: ['Transport', 'bus'], other: ['Other', 'dot'] };
+
+  // ---------- dates, money ----------
+  const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const pd = s => { if (!s) return null; const p = s.split('-').map(Number); return new Date(p[0], p[1] - 1, p[2]); };
+  const iso = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  const dShort = d => MON[d.getMonth()] + ' ' + d.getDate();
+  const dFull = s => { const d = pd(s); return d ? dShort(d) + ', ' + d.getFullYear() : ''; };
+  const today = () => iso(new Date());
+
+  function tripDays(t) {
+    const a = pd(t.startDate), b = pd(t.endDate) || a;
+    let n = 1;
+    if (a && b) n = Math.min(60, Math.max(1, Math.round((b - a) / 864e5) + 1));
+    t.stops.forEach(s => { if (s.day + 1 > n) n = s.day + 1; });
+    return Array.from({ length: n }, (_, i) => a ? new Date(a.getFullYear(), a.getMonth(), a.getDate() + i) : null);
+  }
+  function tripRange(t) {
+    const a = pd(t.startDate), b = pd(t.endDate);
+    if (!a) return 'No dates yet';
+    if (!b || +a === +b) return dShort(a) + ', ' + a.getFullYear();
+    const sameMonth = a.getMonth() === b.getMonth() && a.getFullYear() === b.getFullYear();
+    return dShort(a) + ' – ' + (sameMonth ? b.getDate() : dShort(b)) + ', ' + b.getFullYear();
+  }
+  function t12(hm) {
+    if (!hm) return 'Anytime';
+    const p = hm.split(':').map(Number);
+    return String(p[0] % 12 || 12).padStart(2, '0') + ':' + String(p[1]).padStart(2, '0') + (p[0] < 12 ? ' AM' : ' PM');
+  }
+  const addMins = (hm, m) => { const p = hm.split(':').map(Number); const x = p[0] * 60 + p[1] + m; return String(Math.floor(x / 60) % 24).padStart(2, '0') + ':' + String(x % 60).padStart(2, '0'); };
+  const dur = m => !m ? '' : (m >= 60 ? Math.floor(m / 60) + 'h' : '') + (m % 60 ? (m >= 60 ? ' ' : '') + (m % 60) + 'm' : '');
+  const money = (n, sym) => (n < 0 ? '-' : '') + sym + Math.abs(n).toLocaleString('en-US', { maximumFractionDigits: Number.isInteger(n) ? 0 : 2 });
+  const php = n => money(Math.round(n), '₱');
+  const hasGeo = s => typeof s.lat === 'number' && typeof s.lng === 'number';
+
+  // ---------- Google Maps links ----------
+  const gPoint = s => hasGeo(s) ? s.lat + ',' + s.lng : s.name;
+  const gSearch = s => 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(gPoint(s));
+  function gDir(stops) {
+    if (!stops.length) return 'https://www.google.com/maps';
+    if (stops.length === 1) return gSearch(stops[0]);
+    const p = stops.map(gPoint);
+    let u = 'https://www.google.com/maps/dir/?api=1&origin=' + encodeURIComponent(p[0]) + '&destination=' + encodeURIComponent(p[p.length - 1]);
+    const mid = p.slice(1, -1).slice(0, 9);
+    if (mid.length) u += '&waypoints=' + encodeURIComponent(mid.join('|'));
+    return u;
+  }
+
+  // ---------- state ----------
+  const ui = { tab: 'trips', day: 0, mapDay: 'all', tripSeg: 'upcoming', bookSeg: 'all', placeSeg: 'All' };
+  const fromHash = () => { const h = location.hash.slice(1); if (TABS.some(x => x[0] === h)) ui.tab = h; };
+  fromHash();
+  if (!location.hash && Store.trip()) ui.tab = 'itinerary';
+
+  const view = $('#view'), side = $('#side'), rail = $('#rail'), shell = $('.shell');
+  const wide = window.matchMedia('(min-width: 900px)');
+  let maps = [];
+
+  function toast(msg) {
+    const el = $('#toast');
+    el.textContent = msg; el.hidden = false;
+    clearTimeout(toast.t); toast.t = setTimeout(() => { el.hidden = true; }, 2600);
+  }
+  function commit(t, msg) { Store.touch(t); render(); if (msg) toast(msg); }
+
+  // ---------- shared pieces ----------
+  function acctBtn() {
+    const s = Store.sync, u = s.user(), st = s.status().state;
+    let label = 'Sync is off', inner = I.cloudOff, cls = '';
+    if (u) { label = 'Synced as ' + u.email; inner = esc((u.email || '?').slice(0, 2).toUpperCase()); cls = st === 'error' ? ' err' : ' on'; }
+    else if (s.configured()) { label = 'Sign in to sync'; inner = I.cloud; }
+    return `<button class="acct${cls}" data-act="account" aria-label="${esc(label)}" title="${esc(label)}">${inner}</button>`;
+  }
+  function tripSwitch(t) {
+    const all = Store.trips();
+    if (!t || !all.length) return '';
+    return `<label class="trip-pill"><span class="flag">${esc(t.flag || '')}</span>
+      <select data-change="switchTrip" aria-label="Current trip">${all.map(x => `<option value="${x.id}"${x.id === t.id ? ' selected' : ''}>${esc(x.name)}</option>`).join('')}</select>${I.down}</label>`;
+  }
+  function head(t, title, btn, showSwitch) {
+    return `<header class="top">
+      <a class="brand" href="#trips" aria-label="Lakbay, go to trips"><span class="logo">Lakbay</span>${I.logoPlane}</a>
+      <div class="top-r">${showSwitch === false ? '' : tripSwitch(t)}${acctBtn()}</div>
+    </header>
+    <div class="title-row"><h1>${esc(title)}</h1>${btn ? `<button class="btn primary" data-act="${btn[1]}">${I.plus}<span>${esc(btn[0])}</span></button>` : ''}</div>`;
+  }
+  const seg = (name, cur, items) => `<div class="seg" role="tablist">${items.map(([v, l]) =>
+    `<button role="tab" aria-selected="${v === cur}" class="${v === cur ? 'on' : ''}" data-act="seg" data-name="${name}" data-v="${esc(v)}">${esc(l)}</button>`).join('')}</div>`;
+  const empty = (icon, title, text) => `<div class="empty">${I[icon]}<b>${esc(title)}</b><p>${esc(text)}</p></div>`;
+  const thumb = (img, icon) => safeUrl(img)
+    ? `<img src="${esc(safeUrl(img))}" alt="" loading="lazy" referrerpolicy="no-referrer">`
+    : I[icon];
+
+  // ---------- Trips ----------
+  function vTrips() {
+    const all = Store.trips(), now = today(), cur = Store.trip();
+    const up = all.filter(t => !t.endDate || t.endDate >= now).sort((a, b) => (a.startDate || '9') < (b.startDate || '9') ? -1 : 1);
+    const past = all.filter(t => t.endDate && t.endDate < now).sort((a, b) => a.startDate < b.startDate ? 1 : -1);
+    const list = ui.tripSeg === 'past' ? past : up;
+    const count = t => {
+      if (!t.startDate) return '';
+      const d = Math.round((pd(t.startDate) - pd(now)) / 864e5);
+      if (d > 0) return d + (d === 1 ? ' day to go' : ' days to go');
+      return (t.endDate || t.startDate) >= now ? 'Happening now' : '';
+    };
+    const hero = t => `<article class="card trip-hero">
+      <div class="hero-img" data-act="openTrip" data-id="${t.id}" role="button" tabindex="0" aria-label="Open ${esc(t.name)}">
+        ${safeUrl(t.img) ? `<img src="${esc(safeUrl(t.img))}" alt="" referrerpolicy="no-referrer">` : ''}
+        ${count(t) ? `<span class="chip dark">${I.clock}${esc(count(t))}</span>` : ''}
+        <div class="hero-txt"><h2>${esc(t.flag ? t.flag + ' ' : '')}${esc(t.name)}</h2>
+          <p>${I.itinerary}${esc(tripRange(t))} · ${tripDays(t).length} ${tripDays(t).length === 1 ? 'day' : 'days'}</p></div>
+      </div>
+      <button class="icon-btn hero-edit" data-act="editTrip" data-id="${t.id}" aria-label="Edit trip">${I.edit}</button>
+      <div class="hero-foot" data-act="openTrip" data-id="${t.id}">
+        <span>${I.budget}Trip budget <b>${php(t.budget)}</b></span>
+        <span>${I.users}${t.travelers} ${t.travelers === 1 ? 'traveler' : 'travelers'}${I.chevron}</span>
+      </div></article>`;
+    const row = t => `<article class="card trip-row" data-act="openTrip" data-id="${t.id}" role="button" tabindex="0">
+      <div class="thumb lg">${thumb(t.img, 'trips')}</div>
+      <div class="grow"><b>${esc(t.flag ? t.flag + ' ' : '')}${esc(t.name)}</b><small>${esc(tripRange(t))}</small><small class="strong">${I.budget}${php(t.budget)}</small></div>
+      ${!t.startDate ? '<span class="pill draft">Draft</span>' : ''}
+      <button class="icon-btn" data-act="editTrip" data-id="${t.id}" aria-label="Edit trip">${I.edit}</button></article>`;
+    let next = '';
+    if (cur && cur.checklist.length) {
+      const done = cur.checklist.filter(c => c.done).length;
+      next = `<article class="card next" data-act="go" data-tab="checklist" role="button" tabindex="0">
+        <span class="tile">${I.checklist}</span><div class="grow"><b>Next up · ${esc(cur.name)}</b><small>${done} of ${cur.checklist.length} checklist items done</small></div>${I.chevron}</article>`;
+    }
+    return head(cur, 'My trips', ['New trip', 'newTrip'], false) +
+      seg('tripSeg', ui.tripSeg, [['upcoming', 'Upcoming (' + up.length + ')'], ['past', 'Past trips']]) +
+      (list.length
+        ? list.map((t, i) => (i === 0 && ui.tripSeg !== 'past') ? hero(t) : row(t)).join('')
+        : empty('trips', ui.tripSeg === 'past' ? 'No past trips' : 'No trips yet', ui.tripSeg === 'past' ? 'Finished trips move here after their last day.' : 'Add your first trip to start planning.')) +
+      next;
+  }
+
+  // ---------- Itinerary ----------
+  function dayTabs(t, cur, act, withAll) {
+    const days = tripDays(t);
+    return `<div class="tabs" role="tablist">${withAll ? `<button class="tab${cur === 'all' ? ' on' : ''}" data-act="${act}" data-d="all"><b>All days</b><small>${t.stops.length} ${t.stops.length === 1 ? 'stop' : 'stops'}</small></button>` : ''}${days.map((d, i) =>
+      `<button class="tab${cur === i ? ' on' : ''}" data-day-tab="${i}" data-act="${act}" data-d="${i}"><b>Day ${i + 1}</b><small>${d ? (withAll ? dShort(d) : DOW[d.getDay()] + ', ' + dShort(d)) : 'No date'}</small></button>`).join('')}</div>`;
+  }
+  function stopCard(t, s, i) {
+    return `<li class="card stop" data-id="${s.id}" data-act="editStop" role="button" tabindex="0">
+      <div class="thumb" style="--c:${dayColor(s.day)}">${thumb(s.img, 'pin')}<span class="num">${i + 1}</span></div>
+      <div class="grow">
+        <div class="stop-t">${I.clock}<span>${t12(s.time)}${s.mins ? ' · ' + dur(s.mins) : ''}</span></div>
+        <div class="stop-n">${esc(s.name)}</div>
+        <div class="stop-m"><span>${s.note ? I.link + esc(s.note) : ''}</span><b>${s.cost ? money(s.cost, t.localSym) : 'Free'}</b></div>
+      </div>
+      <button class="grip" data-act="noop" aria-label="Drag to reorder">${I.grip}</button></li>`;
+  }
+  function vItin(t) {
+    const days = tripDays(t);
+    if (ui.day >= days.length) ui.day = 0;
+    const stops = t.stops.filter(s => s.day === ui.day);
+    const total = stops.reduce((a, s) => a + num(s.cost), 0);
+    const label = (t.dayLabels || [])[ui.day];
+    return head(t, 'Itinerary', ['Add stop', 'addStop']) + dayTabs(t, ui.day, 'day') +
+      `<div class="sub-row"><button class="label-btn" data-act="dayLabel">${esc(label || 'Name this day')}${I.down}</button>
+        <span class="muted">${stops.length} ${stops.length === 1 ? 'stop' : 'stops'} · ${money(total, t.localSym)}</span></div>` +
+      (stops.length
+        ? `<ul class="stops" id="stops">${stops.map((s, i) => stopCard(t, s, i)).join('')}</ul>
+           <p class="hint">${I.grip}Drag to reorder, or drop on a day tab to move it</p>`
+        : empty('itinerary', 'Nothing planned for Day ' + (ui.day + 1), 'Add a stop, or send one over from Places.')) +
+      (t.sample ? '<p class="hint">Sample plan. Edit or delete anything.</p>' : '');
+  }
+  function sideHTML(t) {
+    const stops = t.stops.filter(s => s.day === ui.day);
+    const timed = stops.filter(s => s.time);
+    const span = timed.length ? t12(timed[0].time) + ' – ' + t12(addMins(timed[timed.length - 1].time, timed[timed.length - 1].mins || 0)) : 'No times set';
+    return `<div class="side-h"><h2>Day ${ui.day + 1} route</h2><span class="chip">${stops.length} ${stops.length === 1 ? 'stop' : 'stops'}</span></div>
+      <div class="mapbox tall"><div id="sideMap" class="map"></div></div>
+      <div class="card sum"><span class="tile">${I.route}</span><div class="grow"><b>${esc((t.dayLabels || [])[ui.day] || 'Day ' + (ui.day + 1))}</b><small>${span}</small></div></div>
+      <a class="btn primary block" href="${esc(gDir(stops))}" target="_blank" rel="noopener">${I.pin}<span>Open in Google Maps</span></a>`;
+  }
+
+  // ---------- Map ----------
+  function vMap(t) {
+    const days = tripDays(t);
+    if (ui.mapDay !== 'all' && ui.mapDay >= days.length) ui.mapDay = 'all';
+    const stops = ui.mapDay === 'all' ? t.stops.slice().sort((a, b) => a.day - b.day) : t.stops.filter(s => s.day === ui.mapDay);
+    const missing = stops.filter(s => !hasGeo(s)).length;
+    return head(t, 'Trip map') + dayTabs(t, ui.mapDay, 'mapDay', true) +
+      `<div class="mapbox"><div id="mainMap" class="map"></div></div>
+      <div class="legend">${days.map((_, i) => `<span><i style="background:${dayColor(i)}"></i>Day ${i + 1}</span>`).join('')}</div>` +
+      (missing ? `<p class="hint">${missing} ${missing === 1 ? 'stop has' : 'stops have'} no map location. Edit the stop and tap Find.</p>` : '') +
+      `<a class="btn primary block" href="${esc(gDir(stops))}" target="_blank" rel="noopener">${I.pin}<span>Open in Google Maps</span></a>`;
+  }
+  function drawMap(el, t, dayFilter) {
+    if (!el || !window.L || el.offsetParent === null) return;
+    const map = L.map(el, { scrollWheelZoom: true });
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors'
+    }).addTo(map);
+    const pts = [];
+    tripDays(t).forEach((_, d) => {
+      if (dayFilter !== 'all' && d !== dayFilter) return;
+      const line = [];
+      t.stops.filter(s => s.day === d).forEach((s, i) => {
+        if (!hasGeo(s)) return;
+        const ll = [s.lat, s.lng]; line.push(ll); pts.push(ll);
+        L.marker(ll, {
+          title: s.name,
+          icon: L.divIcon({ className: '', html: `<span class="mk" style="background:${dayColor(d)}">${i + 1}</span>`, iconSize: [30, 30], iconAnchor: [15, 15], popupAnchor: [0, -14] })
+        }).addTo(map).bindPopup(`<b>${esc(s.name)}</b><br>Day ${d + 1} · ${t12(s.time)}${s.cost ? ' · ' + esc(money(s.cost, t.localSym)) : ''}<br><a href="${esc(gSearch(s))}" target="_blank" rel="noopener">Open in Google Maps</a>`);
+      });
+      if (line.length > 1) L.polyline(line, { color: dayColor(d), weight: 4, opacity: .85 }).addTo(map);
+    });
+    if (pts.length) map.fitBounds(L.latLngBounds(pts).pad(0.25), { maxZoom: 15 });
+    else map.setView([20, 110], 3);
+    maps.push(map);
+    setTimeout(() => map.invalidateSize(), 60);
+  }
+
+  // ---------- Budget ----------
+  function vBudget(t) {
+    const spent = t.expenses.reduce((a, e) => a + num(e.php), 0), left = num(t.budget) - spent;
+    const pct = t.budget > 0 ? Math.min(100, Math.round(spent / t.budget * 100)) : 0;
+    const byCat = id => t.expenses.filter(e => e.catId === id).reduce((a, e) => a + num(e.php), 0);
+    const stopsLocal = t.stops.reduce((a, s) => a + num(s.cost), 0);
+    const exp = t.expenses.slice().sort((a, b) => (a.date || '') < (b.date || '') ? 1 : -1);
+    const catOf = id => t.categories.find(c => c.id === id) || { name: 'Uncategorized', icon: 'dot' };
+    return head(t, 'Budget', ['Expense', 'addExpense']) +
+      `<section class="bud${left < 0 ? ' over' : ''}">
+        <div class="bud-row"><span>${left < 0 ? 'Over budget by' : 'Remaining budget'}</span><span>PHP</span></div>
+        <div class="bud-n">${php(Math.abs(left))}</div>
+        <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><i style="width:${pct}%"></i></div>
+        <div class="bud-row"><span>${php(spent)} spent</span><span>of ${php(t.budget)}</span></div>
+      </section>
+      <div class="sub-row"><h2>By category</h2><span class="muted">Planned / Actual</span></div>
+      <ul class="card rows">${t.categories.map(c => {
+        const a = byCat(c.id);
+        return `<li data-act="editCat" data-id="${c.id}" role="button" tabindex="0"><span class="tile k-${esc(c.icon)}">${I[c.icon] || I.dot}</span><span class="grow">${esc(c.name)}</span><span class="muted n">${php(c.planned)}</span><b class="n${a > c.planned && c.planned > 0 ? ' bad' : ''}">${php(a)}</b></li>`;
+      }).join('')}
+        <li class="add" data-act="addCat" role="button" tabindex="0">${I.plus}<span>Add category</span></li></ul>
+      <div class="sub-row"><h2>Expenses</h2><span class="muted">${exp.length ? exp.length + ' logged' : ''}</span></div>` +
+      (exp.length
+        ? `<ul class="card rows">${exp.map(e => { const c = catOf(e.catId); return `<li data-act="editExpense" data-id="${e.id}" role="button" tabindex="0"><span class="tile k-${esc(c.icon)}">${I[c.icon] || I.dot}</span><span class="grow"><span>${esc(e.note || c.name)}</span><small>${esc(c.name)}${e.date ? ' · ' + dFull(e.date) : ''}</small></span><b class="n">${php(e.php)}</b></li>`; }).join('')}</ul>`
+        : empty('budget', 'No expenses yet', 'Log what you pay and the remaining budget updates itself.')) +
+      `<div class="rate"><span>${I.budget}${esc(t.localSym)}1 = ₱${num(t.rate).toFixed(2)}</span><button class="link" data-act="editRate">Edit rate</button></div>
+      <p class="hint left">Stops in the itinerary add up to ${esc(money(stopsLocal, t.localSym))}, about ${php(stopsLocal * num(t.rate))}.</p>`;
+  }
+
+  // ---------- Bookings ----------
+  function vBookings(t) {
+    const all = t.bookings, paid = all.filter(b => b.paid), un = all.filter(b => !b.paid);
+    const list = (ui.bookSeg === 'paid' ? paid : ui.bookSeg === 'unpaid' ? un : all)
+      .slice().sort((a, b) => ((a.date || '') + (a.time || '')) < ((b.date || '') + (b.time || '')) ? -1 : 1);
+    return head(t, 'Bookings', ['Booking', 'addBooking']) +
+      seg('bookSeg', ui.bookSeg, [['all', 'All (' + all.length + ')'], ['paid', 'Paid (' + paid.length + ')'], ['unpaid', 'Unpaid (' + un.length + ')']]) +
+      (list.length ? `<ul class="plain">${list.map(b => {
+        const ty = BOOK_TYPES[b.type] || BOOK_TYPES.other, link = safeUrl(b.link);
+        return `<li class="card book" data-act="editBooking" data-id="${b.id}" role="button" tabindex="0">
+          <div class="book-top"><span class="tile k-${ty[1]}">${I[ty[1]]}</span>
+            <div class="grow"><b>${esc(b.title)}</b><small>${esc([dFull(b.date), b.time ? t12(b.time) : ''].filter(Boolean).join(' · ') || 'No date yet')}</small></div>
+            <span class="pill ${b.paid ? 'paid' : 'unpaid'}">${b.paid ? 'Paid' : 'Unpaid'}</span></div>
+          <div class="book-bot"><span class="muted">${b.ref ? 'Ref. ' + esc(b.ref) : 'No reference yet'}${b.amount ? ' · ' + php(b.amount) : ''}</span>
+            ${link ? `<a class="link" href="${esc(link)}" target="_blank" rel="noopener" data-act="noop">${I.link}Confirmation</a>` : ''}</div></li>`;
+      }).join('')}</ul>` : empty('bookings', 'No bookings here', 'Add flights, hotels and tickets with their reference numbers.'));
+  }
+
+  // ---------- Checklist ----------
+  function vChecklist(t) {
+    const done = t.checklist.filter(c => c.done).length, n = t.checklist.length;
+    const pct = n ? Math.round(done / n * 100) : 0;
+    return head(t, 'Checklist', ['Add item', 'addItem']) +
+      `<section class="card prog"><div class="bud-row"><b>${done} of ${n} completed</b><b class="green">${pct}%</b></div>
+        <div class="bar light" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><i style="width:${pct}%"></i></div></section>` +
+      t.groups.map(g => {
+        const items = t.checklist.filter(c => c.group === g);
+        return `<div class="sub-row"><h2>${esc(g)}</h2><span class="green strong">${items.filter(c => c.done).length} / ${items.length}</span></div>` +
+          (items.length ? `<ul class="card rows checks">${items.map(c =>
+            `<li class="${c.done ? 'done' : ''}"><button class="box" role="checkbox" aria-checked="${!!c.done}" data-act="toggleItem" data-id="${c.id}" aria-label="${esc(c.text)}">${c.done ? I.check : ''}</button>
+              <span class="grow" data-act="toggleItem" data-id="${c.id}">${esc(c.text)}</span>
+              <button class="icon-btn sm" data-act="editItem" data-id="${c.id}" aria-label="Edit item">${I.edit}</button></li>`).join('')}</ul>`
+            : '<p class="hint left">Nothing here yet.</p>');
+      }).join('');
+  }
+
+  // ---------- Places ----------
+  function vPlaces(t) {
+    const cats = ['All'].concat(Array.from(new Set(t.places.map(p => p.cat || 'Other'))));
+    if (cats.indexOf(ui.placeSeg) < 0) ui.placeSeg = 'All';
+    const list = t.places.filter(p => ui.placeSeg === 'All' || (p.cat || 'Other') === ui.placeSeg);
+    const days = tripDays(t);
+    if (ui.day >= days.length) ui.day = 0;
+    return head(t, 'Places', ['Save place', 'addPlace']) +
+      seg('placeSeg', ui.placeSeg, cats.map(c => [c, c + ' (' + (c === 'All' ? t.places.length : t.places.filter(p => (p.cat || 'Other') === c).length) + ')'])) +
+      (list.length ? `<ul class="grid2">${list.map(p => `<li class="card place">
+          <div class="place-img k-${(p.cat || '').toLowerCase() === 'food' ? 'fork' : 'landmark'}" data-act="editPlace" data-id="${p.id}" role="button" tabindex="0" aria-label="Edit ${esc(p.name)}">${thumb(p.img, (p.cat || '').toLowerCase() === 'food' ? 'fork' : 'landmark')}</div>
+          <div class="place-b"><b>${esc(p.name)}</b><small>${I.pin}${esc(p.area || (hasGeo(p) ? 'On the map' : 'No location yet'))}</small>
+            <button class="btn soft" data-act="placeToDay" data-id="${p.id}">${I.itinerary}<span>Add to Day ${ui.day + 1}</span></button></div></li>`).join('')}</ul>
+        <label class="pick">Selected day ·
+          <select data-change="pickDay" aria-label="Day to add places to">${days.map((d, i) => `<option value="${i}"${i === ui.day ? ' selected' : ''}>Day ${i + 1}${d ? ' · ' + dShort(d) : ''}</option>`).join('')}</select>${I.down}</label>`
+        : empty('places', 'No saved places', 'Keep a wishlist here, then send places to a day when you decide.'));
+  }
+
+  // ---------- Notes ----------
+  function vNotes(t) {
+    return head(t, 'Notes', ['New note', 'addNote']) +
+      (t.notes.length ? t.notes.map(n => `<article class="card note" data-act="editNote" data-id="${n.id}" role="button" tabindex="0">
+        <div class="note-h">${I.notes}<b class="grow">${esc(n.title || 'Untitled')}</b>${I.edit}</div><p>${esc(n.body)}</p></article>`).join('')
+        : empty('notes', 'No notes yet', 'Keep addresses, phone numbers and tips where you can find them fast.'));
+  }
+
+  const VIEWS = { trips: vTrips, itinerary: vItin, map: vMap, budget: vBudget, bookings: vBookings, checklist: vChecklist, places: vPlaces, notes: vNotes };
+
+  // ---------- render ----------
+  function render() {
+    const t = Store.trip();
+    if (!t) ui.tab = 'trips';
+    maps.forEach(m => m.remove()); maps = [];
+    rail.innerHTML = TABS.map(([k, l]) =>
+      `<a href="#${k}" class="${k === ui.tab ? 'on' : ''}"${k === ui.tab ? ' aria-current="page"' : ''}${!t && k !== 'trips' ? ' aria-disabled="true"' : ''}>${I[k]}<span>${l}</span></a>`).join('');
+    const y = window.scrollY;
+    view.innerHTML = VIEWS[ui.tab](t);
+    const showSide = ui.tab === 'itinerary' && !!t;
+    side.hidden = !showSide;
+    side.innerHTML = showSide ? sideHTML(t) : '';
+    shell.classList.toggle('has-side', showSide);
+    document.title = (t && ui.tab !== 'trips' ? t.name + ' · ' : '') + 'Lakbay trip planner';
+    if (render.last === ui.tab) window.scrollTo(0, y); else window.scrollTo(0, 0);
+    render.last = ui.tab;
+    if (!t) return;
+    if (ui.tab === 'map') drawMap($('#mainMap'), t, ui.mapDay);
+    if (showSide) drawMap($('#sideMap'), t, ui.day);
+    const ul = $('#stops');
+    if (ul && window.Sortable) {
+      Sortable.create(ul, {
+        handle: '.grip', animation: 160, forceFallback: true, fallbackTolerance: 4,
+        onEnd(evt) {
+          const e = evt.originalEvent || {}, p = (e.changedTouches && e.changedTouches[0]) || e;
+          const under = p.clientX != null ? document.elementFromPoint(p.clientX, p.clientY) : null;
+          const tab = under && under.closest('[data-day-tab]');
+          const s = t.stops.find(x => x.id === evt.item.dataset.id);
+          if (tab && s && +tab.dataset.dayTab !== s.day) {
+            const d = +tab.dataset.dayTab;
+            t.stops = t.stops.filter(x => x !== s); s.day = d; t.stops.push(s);
+            return commit(t, 'Moved to Day ' + (d + 1));
+          }
+          const order = $$('li', ul).map(li => li.dataset.id);
+          const mine = order.map(id => t.stops.find(x => x.id === id)).filter(Boolean);
+          t.stops = t.stops.filter(x => x.day !== ui.day).concat(mine);
+          commit(t);
+        }
+      });
+    }
+  }
+
+  // ---------- modal forms ----------
+  const modal = $('#modal');
+  function closeModal() { modal.hidden = true; modal.innerHTML = ''; }
+  function field(f) {
+    const id = 'f_' + f.k, v = f.v == null ? '' : f.v;
+    const lab = `<label for="${id}">${esc(f.l)}</label>`;
+    if (f.t === 'select') return `<div class="field">${lab}<select id="${id}" name="${f.k}">${f.o.map(o => `<option value="${esc(o[0])}"${String(o[0]) === String(v) ? ' selected' : ''}>${esc(o[1])}</option>`).join('')}</select></div>`;
+    if (f.t === 'textarea') return `<div class="field">${lab}<textarea id="${id}" name="${f.k}" rows="${f.rows || 4}" placeholder="${esc(f.p || '')}">${esc(v)}</textarea></div>`;
+    if (f.t === 'checkbox') return `<div class="field check"><input type="checkbox" id="${id}" name="${f.k}"${v ? ' checked' : ''}>${lab}</div>`;
+    if (f.t === 'place') return `<div class="field">${lab}<div class="place-row"><input id="${id}" name="${f.k}" value="${esc(v)}" placeholder="${esc(f.p || '')}" required autocomplete="off">
+        <button type="button" class="btn soft" data-geo>${I.search}<span>Find</span></button></div>
+        <input type="hidden" name="lat" value="${f.lat == null ? '' : f.lat}"><input type="hidden" name="lng" value="${f.lng == null ? '' : f.lng}">
+        <p class="geo-status">${f.lat != null ? 'Map location set.' : 'No map location yet. Tap Find to place it on the map.'}</p><ul class="geo-list"></ul></div>`;
+    return `<div class="field${f.half ? ' half' : ''}">${lab}<input id="${id}" name="${f.k}" type="${f.t || 'text'}" value="${esc(v)}" placeholder="${esc(f.p || '')}"${f.req ? ' required' : ''}${f.t === 'number' ? ' step="any" inputmode="decimal"' : ''} autocomplete="off"></div>`;
+  }
+  function openForm(o) {
+    modal.innerHTML = `<form class="sheet" novalidate>
+      <div class="sheet-h"><h2>${esc(o.title)}</h2><button type="button" class="icon-btn" data-close aria-label="Close">${I.x}</button></div>
+      <div class="sheet-b">${o.html || ''}${(o.fields || []).map(field).join('')}<p class="form-err" role="alert" hidden></p></div>
+      <div class="sheet-f">${o.onDelete ? '<button type="button" class="btn danger" data-del>Delete</button>' : ''}<span class="grow"></span>
+        <button type="button" class="btn ghost" data-close>Cancel</button>${o.onSave ? `<button class="btn primary">${esc(o.save || 'Save')}</button>` : ''}</div></form>`;
+    modal.hidden = false;
+    const form = $('form', modal), err = $('.form-err', form);
+    const first = $('input:not([type=hidden]),select,textarea', form);
+    if (first && !('ontouchstart' in window)) first.focus();
+    form.addEventListener('submit', async e => {
+      e.preventDefault();
+      if (!o.onSave) return;
+      const bad = $$('[required]', form).find(el => !el.value.trim());
+      if (bad) { err.textContent = 'Fill in ' + (bad.labels && bad.labels[0] ? bad.labels[0].textContent.toLowerCase() : 'the required field') + '.'; err.hidden = false; bad.focus(); return; }
+      const v = {};
+      $$('[name]', form).forEach(el => { v[el.name] = el.type === 'checkbox' ? el.checked : el.value.trim(); });
+      const msg = await o.onSave(v);
+      if (msg) { err.textContent = msg; err.hidden = false; } else closeModal();
+    });
+    form.addEventListener('click', async e => {
+      if (e.target.closest('[data-close]')) return closeModal();
+      const del = e.target.closest('[data-del]');
+      if (del) {
+        if (del.dataset.sure) { o.onDelete(); return closeModal(); }
+        del.dataset.sure = 1; del.textContent = 'Tap again to delete'; return;
+      }
+      const geo = e.target.closest('[data-geo]');
+      if (geo) {
+        const q = $('[name=name]', form).value.trim(), st = $('.geo-status', form), ul = $('.geo-list', form);
+        if (!q) { st.textContent = 'Type a place name first.'; return; }
+        st.textContent = 'Searching…'; ul.innerHTML = '';
+        try {
+          const r = await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&q=' + encodeURIComponent(q));
+          const res = await r.json();
+          if (!res.length) { st.textContent = 'No match. Add the city or country to the name and try again.'; return; }
+          st.textContent = 'Pick the right one:';
+          ul.innerHTML = res.map(x => `<li><button type="button" data-lat="${esc(x.lat)}" data-lng="${esc(x.lon)}">${I.pin}<span>${esc(x.display_name)}</span></button></li>`).join('');
+        } catch (x) { st.textContent = 'Search failed. Check your connection and try again.'; }
+        return;
+      }
+      const pick = e.target.closest('.geo-list button');
+      if (pick) {
+        $('[name=lat]', form).value = pick.dataset.lat; $('[name=lng]', form).value = pick.dataset.lng;
+        $('.geo-status', form).textContent = 'Map location set.'; $('.geo-list', form).innerHTML = '';
+      }
+      if (o.onClick) o.onClick(e, form);
+    });
+  }
+  const geoOf = v => (v.lat !== '' && v.lng !== '' && isFinite(+v.lat) && isFinite(+v.lng)) ? { lat: +v.lat, lng: +v.lng } : { lat: null, lng: null };
+  const byId = (arr, id) => arr.find(x => x.id === id);
+  const dayOpts = t => tripDays(t).map((d, i) => [i, 'Day ' + (i + 1) + (d ? ' · ' + DOW[d.getDay()] + ', ' + dShort(d) : '')]);
+
+  // ---------- forms per item ----------
+  function tripForm(t) {
+    const isNew = !t; t = t || {};
+    openForm({
+      title: isNew ? 'New trip' : 'Edit trip',
+      fields: [
+        { k: 'name', l: 'Destination', v: t.name, req: 1, p: 'Taiwan' },
+        { k: 'flag', l: 'Flag emoji (optional)', v: t.flag, p: '🇹🇼', half: 1 },
+        { k: 'travelers', l: 'Travelers', t: 'number', v: t.travelers || 1, half: 1 },
+        { k: 'startDate', l: 'First day', t: 'date', v: t.startDate, half: 1 },
+        { k: 'endDate', l: 'Last day', t: 'date', v: t.endDate, half: 1 },
+        { k: 'budget', l: 'Trip budget in pesos', t: 'number', v: t.budget || '', p: '45000' },
+        { k: 'localSym', l: 'Local currency symbol', v: t.localSym || '', p: 'NT$', half: 1 },
+        { k: 'rate', l: 'Pesos per 1 local unit', t: 'number', v: t.rate || '', p: '1.80', half: 1 },
+        { k: 'img', l: 'Cover photo link (optional)', v: t.img, p: 'https://…' }
+      ],
+      onSave(v) {
+        if (v.startDate && v.endDate && v.endDate < v.startDate) return 'The last day is before the first day.';
+        const patch = { name: v.name, flag: v.flag, travelers: Math.max(1, Math.round(num(v.travelers)) || 1), startDate: v.startDate, endDate: v.endDate || v.startDate, budget: num(v.budget), localSym: v.localSym || '$', rate: num(v.rate) || 1, img: v.img };
+        if (isNew) { const n = Store.newTrip(patch); Store.addTrip(n); ui.tab = 'itinerary'; ui.day = 0; location.hash = 'itinerary'; render(); toast('Trip added'); }
+        else { Object.assign(t, patch); commit(t, 'Trip saved'); }
+      },
+      onDelete: isNew ? null : () => { Store.removeTrip(t); render(); toast('Trip deleted'); }
+    });
+  }
+  function stopForm(t, s) {
+    const isNew = !s; s = s || { day: ui.day, time: '', mins: 60 };
+    openForm({
+      title: isNew ? 'Add stop' : 'Edit stop',
+      fields: [
+        { k: 'name', l: 'Place', t: 'place', v: s.name, lat: s.lat, lng: s.lng, p: 'Taipei 101, Taiwan' },
+        { k: 'day', l: 'Day', t: 'select', v: s.day, o: dayOpts(t) },
+        { k: 'time', l: 'Start time', t: 'time', v: s.time, half: 1 },
+        { k: 'mins', l: 'Minutes there', t: 'number', v: s.mins || '', p: '60', half: 1 },
+        { k: 'cost', l: 'Cost in ' + t.localSym + ' (0 if free)', t: 'number', v: s.cost || '', p: '0' },
+        { k: 'note', l: 'Note', v: s.note, p: 'Main entrance' },
+        { k: 'img', l: 'Photo link (optional)', v: s.img, p: 'https://…' }
+      ],
+      onSave(v) {
+        Object.assign(s, { name: v.name, day: +v.day, time: v.time, mins: Math.round(num(v.mins)), cost: num(v.cost), note: v.note, img: v.img }, geoOf(v));
+        if (isNew) {
+          s.id = Store.uid();
+          const mine = t.stops.filter(x => x.day === s.day);
+          const at = s.time ? mine.findIndex(x => x.time && x.time > s.time) : -1;
+          if (at < 0) t.stops.push(s); else t.stops.splice(t.stops.indexOf(mine[at]), 0, s);
+        }
+        ui.day = s.day; commit(t, isNew ? 'Stop added' : 'Stop saved');
+      },
+      onDelete: isNew ? null : () => { t.stops = t.stops.filter(x => x !== s); commit(t, 'Stop deleted'); }
+    });
+  }
+  function expenseForm(t, e) {
+    const isNew = !e; e = e || { cur: 'PHP', date: today(), catId: (t.categories[0] || {}).id };
+    openForm({
+      title: isNew ? 'Add expense' : 'Edit expense',
+      fields: [
+        { k: 'amount', l: 'Amount', t: 'number', v: e.amount || '', req: 1, half: 1 },
+        { k: 'cur', l: 'Currency', t: 'select', v: e.cur, o: [['PHP', 'Pesos (₱)'], ['LOCAL', 'Local (' + t.localSym + ')']], half: 1 },
+        { k: 'catId', l: 'Category', t: 'select', v: e.catId, o: t.categories.map(c => [c.id, c.name]) },
+        { k: 'note', l: 'What for', v: e.note, p: 'Airport MRT' },
+        { k: 'date', l: 'Date', t: 'date', v: e.date }
+      ],
+      onSave(v) {
+        const a = num(v.amount);
+        if (a <= 0) return 'Enter an amount above zero.';
+        Object.assign(e, { amount: a, cur: v.cur, php: v.cur === 'LOCAL' ? a * num(t.rate) : a, catId: v.catId, note: v.note, date: v.date });
+        if (isNew) { e.id = Store.uid(); t.expenses.push(e); }
+        commit(t, isNew ? 'Expense added' : 'Expense saved');
+      },
+      onDelete: isNew ? null : () => { t.expenses = t.expenses.filter(x => x !== e); commit(t, 'Expense deleted'); }
+    });
+  }
+  function catForm(t, c) {
+    const isNew = !c; c = c || { icon: 'dot' };
+    openForm({
+      title: isNew ? 'Add category' : 'Edit category',
+      fields: [{ k: 'name', l: 'Name', v: c.name, req: 1 }, { k: 'planned', l: 'Planned amount in pesos', t: 'number', v: c.planned || '', p: '0' }],
+      onSave(v) {
+        Object.assign(c, { name: v.name, planned: num(v.planned) });
+        if (isNew) { c.id = Store.uid(); t.categories.push(c); }
+        commit(t, 'Category saved');
+      },
+      onDelete: isNew ? null : () => { t.categories = t.categories.filter(x => x !== c); commit(t, 'Category deleted'); }
+    });
+  }
+  function bookingForm(t, b) {
+    const isNew = !b; b = b || { type: 'flight', date: t.startDate };
+    openForm({
+      title: isNew ? 'Add booking' : 'Edit booking',
+      fields: [
+        { k: 'title', l: 'Title', v: b.title, req: 1, p: 'Clark to Taipei' },
+        { k: 'type', l: 'Type', t: 'select', v: b.type, o: Object.keys(BOOK_TYPES).map(k => [k, BOOK_TYPES[k][0]]) },
+        { k: 'date', l: 'Date', t: 'date', v: b.date, half: 1 },
+        { k: 'time', l: 'Time', t: 'time', v: b.time, half: 1 },
+        { k: 'ref', l: 'Reference number', v: b.ref },
+        { k: 'amount', l: 'Amount in pesos', t: 'number', v: b.amount || '' },
+        { k: 'link', l: 'Confirmation link', v: b.link, p: 'https://…' },
+        { k: 'paid', l: 'Paid', t: 'checkbox', v: b.paid }
+      ],
+      onSave(v) {
+        if (v.link && !safeUrl(v.link)) return 'The link must start with https://';
+        Object.assign(b, { title: v.title, type: v.type, date: v.date, time: v.time, ref: v.ref, amount: num(v.amount), link: v.link, paid: v.paid });
+        if (isNew) { b.id = Store.uid(); t.bookings.push(b); }
+        commit(t, isNew ? 'Booking added' : 'Booking saved');
+      },
+      onDelete: isNew ? null : () => { t.bookings = t.bookings.filter(x => x !== b); commit(t, 'Booking deleted'); }
+    });
+  }
+  function itemForm(t, c) {
+    const isNew = !c; c = c || { group: t.groups[0] };
+    openForm({
+      title: isNew ? 'Add item' : 'Edit item',
+      fields: [
+        { k: 'text', l: 'Item', v: c.text, req: 1 },
+        { k: 'group', l: 'List', t: 'select', v: c.group, o: t.groups.map(g => [g, g]) },
+        { k: 'newGroup', l: 'Or start a new list', v: '', p: 'Things to buy' }
+      ],
+      onSave(v) {
+        const g = v.newGroup || v.group;
+        if (t.groups.indexOf(g) < 0) t.groups.push(g);
+        Object.assign(c, { text: v.text, group: g });
+        if (isNew) { c.id = Store.uid(); c.done = false; t.checklist.push(c); }
+        commit(t, isNew ? 'Item added' : 'Item saved');
+      },
+      onDelete: isNew ? null : () => { t.checklist = t.checklist.filter(x => x !== c); commit(t, 'Item deleted'); }
+    });
+  }
+  function placeForm(t, p) {
+    const isNew = !p; p = p || { cat: 'Sights' };
+    openForm({
+      title: isNew ? 'Save place' : 'Edit place',
+      fields: [
+        { k: 'name', l: 'Place', t: 'place', v: p.name, lat: p.lat, lng: p.lng, p: 'Jiufen Old Street, Taiwan' },
+        { k: 'area', l: 'Area', v: p.area, p: 'New Taipei', half: 1 },
+        { k: 'cat', l: 'Kind', t: 'select', v: p.cat, o: [['Sights', 'Sights'], ['Food', 'Food'], ['Shopping', 'Shopping'], ['Other', 'Other']], half: 1 },
+        { k: 'img', l: 'Photo link (optional)', v: p.img, p: 'https://…' }
+      ],
+      onSave(v) {
+        Object.assign(p, { name: v.name, area: v.area, cat: v.cat, img: v.img }, geoOf(v));
+        if (isNew) { p.id = Store.uid(); t.places.push(p); }
+        commit(t, isNew ? 'Place saved' : 'Place updated');
+      },
+      onDelete: isNew ? null : () => { t.places = t.places.filter(x => x !== p); commit(t, 'Place deleted'); }
+    });
+  }
+  function noteForm(t, n) {
+    const isNew = !n; n = n || {};
+    openForm({
+      title: isNew ? 'New note' : 'Edit note',
+      fields: [{ k: 'title', l: 'Title', v: n.title, req: 1 }, { k: 'body', l: 'Note', t: 'textarea', v: n.body, rows: 6 }],
+      onSave(v) {
+        Object.assign(n, { title: v.title, body: v.body });
+        if (isNew) { n.id = Store.uid(); t.notes.push(n); }
+        commit(t, 'Note saved');
+      },
+      onDelete: isNew ? null : () => { t.notes = t.notes.filter(x => x !== n); commit(t, 'Note deleted'); }
+    });
+  }
+  function accountForm() {
+    const s = Store.sync, u = s.user(), st = s.status();
+    if (!s.configured()) {
+      return openForm({ title: 'Sync is off', html: `<p class="lead">Your trips are saved in this browser only.</p>
+        <p class="muted">To use them on your phone and computer, create a Supabase project, run <code>supabase/schema.sql</code> in its SQL editor, then paste the project URL and publishable key into <code>config.js</code>. The README has the steps.</p>` });
+    }
+    if (u) {
+      return openForm({
+        title: 'Sync', save: 'Sync now',
+        html: `<p class="lead">Signed in as <b>${esc(u.email)}</b></p><p class="muted">${st.state === 'error' ? 'Last sync failed: ' + esc(st.error) : st.state === 'syncing' ? 'Syncing…' : 'Changes sync a moment after you make them.'}</p>
+          <button type="button" class="btn ghost" data-signout>Sign out</button>`,
+        async onSave() { await s.now(); const e = s.status(); if (e.state === 'error') return 'Sync failed: ' + e.error; toast('Synced'); },
+        onClick(e) { if (e.target.closest('[data-signout]')) { s.signOut(); closeModal(); toast('Signed out'); } }
+      });
+    }
+    openForm({
+      title: 'Sign in to sync', save: 'Sign in',
+      html: '<p class="muted">Use the same email and password on every device. Your trips stay private to your account.</p>',
+      fields: [{ k: 'email', l: 'Email', t: 'email', req: 1 }, { k: 'password', l: 'Password', t: 'password', req: 1 }, { k: 'create', l: 'This is my first time, create the account', t: 'checkbox' }],
+      async onSave(v) {
+        if (v.create) {
+          if (v.password.length < 8) return 'Use a password of at least 8 characters.';
+          const r = await s.signUp(v.email, v.password);
+          if (r.error) return r.error;
+          toast(r.needsConfirm ? 'Check your email to confirm, then sign in' : 'Account created');
+          return;
+        }
+        const msg = await s.signIn(v.email, v.password);
+        if (msg) return msg;
+        toast('Signed in');
+      }
+    });
+  }
+
+  // ---------- actions ----------
+  const A = {
+    noop() {},
+    go(el) { location.hash = el.dataset.tab; },
+    seg(el) { ui[el.dataset.name] = el.dataset.v; render(); },
+    account: accountForm,
+    newTrip() { tripForm(null); },
+    editTrip(el) { tripForm(byId(Store.trips(), el.dataset.id)); },
+    openTrip(el) { Store.select(el.dataset.id); ui.day = 0; ui.mapDay = 'all'; location.hash = 'itinerary'; render(); },
+    day(el) { ui.day = +el.dataset.d; render(); },
+    mapDay(el) { ui.mapDay = el.dataset.d === 'all' ? 'all' : +el.dataset.d; render(); },
+    dayLabel(_, t) {
+      openForm({ title: 'Name Day ' + (ui.day + 1), fields: [{ k: 'label', l: 'Area or theme', v: (t.dayLabels || [])[ui.day], p: 'Taipei City' }],
+        onSave(v) { t.dayLabels = t.dayLabels || []; t.dayLabels[ui.day] = v.label; commit(t); } });
+    },
+    addStop(_, t) { stopForm(t, null); },
+    editStop(el, t) { stopForm(t, byId(t.stops, el.dataset.id)); },
+    addExpense(_, t) { expenseForm(t, null); },
+    editExpense(el, t) { expenseForm(t, byId(t.expenses, el.dataset.id)); },
+    addCat(_, t) { catForm(t, null); },
+    editCat(el, t) { catForm(t, byId(t.categories, el.dataset.id)); },
+    editRate(_, t) {
+      openForm({ title: 'Exchange rate', fields: [{ k: 'localSym', l: 'Local currency symbol', v: t.localSym, req: 1, half: 1 }, { k: 'rate', l: 'Pesos per 1 local unit', t: 'number', v: t.rate, req: 1, half: 1 }],
+        onSave(v) { if (num(v.rate) <= 0) return 'Enter a rate above zero.'; t.localSym = v.localSym; t.rate = num(v.rate); commit(t, 'Rate saved'); } });
+    },
+    addBooking(_, t) { bookingForm(t, null); },
+    editBooking(el, t) { bookingForm(t, byId(t.bookings, el.dataset.id)); },
+    addItem(_, t) { itemForm(t, null); },
+    editItem(el, t) { itemForm(t, byId(t.checklist, el.dataset.id)); },
+    toggleItem(el, t) { const c = byId(t.checklist, el.dataset.id); if (c) { c.done = !c.done; commit(t); } },
+    addPlace(_, t) { placeForm(t, null); },
+    editPlace(el, t) { placeForm(t, byId(t.places, el.dataset.id)); },
+    placeToDay(el, t) {
+      const p = byId(t.places, el.dataset.id); if (!p) return;
+      t.stops.push({ id: Store.uid(), day: ui.day, time: '', mins: 60, name: p.name, note: p.area || '', cost: 0, lat: p.lat, lng: p.lng, img: p.img });
+      t.places = t.places.filter(x => x !== p);
+      commit(t, 'Moved to Day ' + (ui.day + 1));
+    },
+    addNote(_, t) { noteForm(t, null); },
+    editNote(el, t) { noteForm(t, byId(t.notes, el.dataset.id)); }
+  };
+  const C = {
+    switchTrip(el) { Store.select(el.value); ui.day = 0; ui.mapDay = 'all'; render(); },
+    pickDay(el) { ui.day = +el.value; render(); }
+  };
+
+  function run(e) {
+    const el = e.target.closest('[data-act]');
+    if (!el || modal.contains(el)) return;
+    const fn = A[el.dataset.act];
+    if (fn) fn(el, Store.trip(), e);
+  }
+  document.addEventListener('click', e => {
+    if (e.target === modal) return closeModal();
+    const dis = e.target.closest('[aria-disabled="true"]');
+    if (dis) { e.preventDefault(); return toast('Add a trip first'); }
+    run(e);
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && !modal.hidden) return closeModal();
+    if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[role=button][data-act]')) { e.preventDefault(); run(e); }
+  });
+  document.addEventListener('change', e => {
+    const el = e.target.closest('[data-change]');
+    if (el && C[el.dataset.change]) C[el.dataset.change](el);
+  });
+  window.addEventListener('hashchange', () => { fromHash(); render(); });
+  wide.addEventListener('change', render);
+  Store.onChange(() => { if (modal.hidden) render(); });
+
+  render();
+})();
