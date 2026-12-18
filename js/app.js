@@ -665,9 +665,10 @@
         if (!p.ride) return `<li class="walk"><span class="dotw"></span><div><b>Walk ${dur(Math.max(1, Math.round(p.secs / 60)))}</b><small>${meters(p.m)}</small></div></li>`;
         const d = p.ride, line = d.transitLine || {}, veh = (line.vehicle && line.vehicle.name && line.vehicle.name.text) || 'Ride';
         const lv = d.localizedValues || {}, dep = lv.departureTime && lv.departureTime.time && lv.departureTime.time.text, arr = lv.arrivalTime && lv.arrivalTime.time && lv.arrivalTime.time.text;
+        const short = !!line.nameShort && line.nameShort.length <= 8; // long route names go in the title, not the badge
         const sd = d.stopDetails || {}, color = /^#[0-9a-f]{6}$/i.test(line.color || '') ? line.color : '#0a7a5c', ink = /^#[0-9a-f]{6}$/i.test(line.textColor || '') ? line.textColor : '#ffffff';
-        return `<li class="ride"><span class="line-badge" style="background:${color};color:${ink}">${esc(line.nameShort || line.name || veh)}</span>
-          <div><b>${esc(veh)}${line.nameShort && line.name ? ' · ' + esc(line.name) : ''}</b>
+        return `<li class="ride"><span class="line-badge" style="background:${color};color:${ink}">${esc(short ? line.nameShort : veh)}</span>
+          <div><b>${esc(short ? veh : (line.nameShort || veh))}${line.name ? ' · ' + esc(line.name) : ''}</b>
           <small>Board at <strong>${esc((sd.departureStop || {}).name || '')}</strong>${dep ? ' · ' + esc(dep) : ''}</small>
           <small>Get off at <strong>${esc((sd.arrivalStop || {}).name || '')}</strong>${arr ? ' · ' + esc(arr) : ''}</small>
           <small>${d.stopCount ? d.stopCount + (d.stopCount === 1 ? ' stop' : ' stops') + ' · ' : ''}${dur(Math.max(1, Math.round(p.secs / 60)))}${d.headsign ? ' · toward ' + esc(d.headsign) : ''}</small></div></li>`;
