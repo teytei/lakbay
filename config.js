@@ -1,8 +1,13 @@
 // Lakbay settings.
-// Leave both values empty to keep data on this device only.
-// To sync between devices, paste your Supabase project URL and its
-// publishable (anon) key. Never paste the service_role or secret key here.
+
 window.LAKBAY_CONFIG = {
+  // Supabase sync. Leave both empty to keep data on this device only.
+  // Use the project URL and its publishable (anon) key.
+  // Never paste the service_role or secret key here.
   supabaseUrl: '',
-  supabaseKey: ''
+  supabaseKey: '',
+
+  // Google Maps. Leave empty to use the free OpenStreetMap map.
+  // Paste a browser key that is restricted to this site's address in Google Cloud.
+  googleMapsKey: ''
 };
