@@ -1042,6 +1042,30 @@
   render();
   started = true;
 
+  // Inbox: stops prepared outside the app (data/inbox.json in the repository) are added once to the matching trip.
+  fetch('data/inbox.json?t=' + Date.now(), { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(box => {
+    let added = 0, where = '';
+    ((box && box.items) || []).forEach(it => {
+      if (!it || !it.id || !Array.isArray(it.stops)) return;
+      const fits = x => x.country === it.country || (it.trip && x.name === it.trip);
+      const cur = Store.trip(), t = (cur && fits(cur)) ? cur : Store.trips().find(fits);
+      if (!t || (t.inbox || []).indexOf(it.id) >= 0) return;
+      const day = Math.max(0, it.day | 0);
+      it.stops.forEach(x => {
+        if (!x || !x.name) return;
+        t.stops.push({ id: Store.uid(), day, time: x.time || '', mins: x.mins || 60, name: String(x.name), note: x.note ? String(x.note) : '', cost: num(x.cost),
+          lat: typeof x.lat === 'number' ? x.lat : null, lng: typeof x.lng === 'number' ? x.lng : null });
+        added++;
+      });
+      t.dayLabels = t.dayLabels || [];
+      if (it.dayLabel && !t.dayLabels[day]) t.dayLabels[day] = String(it.dayLabel);
+      t.inbox = (t.inbox || []).concat(it.id);
+      where = 'Day ' + (day + 1) + ' of ' + t.name;
+      Store.touch(t);
+    });
+    if (added) { if (modal.hidden) render(); toast('Added ' + added + ' stops to ' + where); }
+  }).catch(() => {});
+
   // Stops saved without a map location get one from their name, once, a few per visit.
   (async () => {
     const t = Store.trip();

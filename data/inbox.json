@@ -1,0 +1,20 @@
+{
+  "note": "Stops waiting to be added to a trip. The app adds each item once, the next time it opens.",
+  "items": [
+    {
+      "id": "2026-12-18-taipei-north-coast",
+      "country": "TW",
+      "day": 1,
+      "dayLabel": "North Coast tour",
+      "stops": [
+        { "name": "Yehliu Geopark", "lat": 25.20476, "lng": 121.68962 },
+        { "name": "Shifen Waterfalls", "lat": 25.04896, "lng": 121.78745 },
+        { "name": "Shifen Sky Lantern", "note": "Shifen Old Street", "lat": 25.0424, "lng": 121.77637 },
+        { "name": "Jiufen Old Streets", "lat": 25.10981, "lng": 121.84522 },
+        { "name": "Golden Waterfalls", "lat": 25.11713, "lng": 121.86149 },
+        { "name": "Yin Yang Sea", "lat": 25.12294, "lng": 121.86412 },
+        { "name": "13 Layers Remains", "lat": 25.11827, "lng": 121.86466 }
+      ]
+    }
+  ]
+}
