@@ -71,8 +71,25 @@
   if (!location.hash && Store.trip()) ui.tab = 'itinerary';
 
   const view = $('#view'), side = $('#side'), rail = $('#rail'), shell = $('.shell');
-  const wide = window.matchMedia('(min-width: 900px)');
-  let maps = [];
+  const root = document.documentElement;
+  let maps = [], started = false;
+
+  // The tab bar is built once so its marker can slide between tabs:
+  // a bar on the phone's bottom bar, a soft pill on the side rail.
+  rail.innerHTML = '<div class="pill-nav"><span class="ind"></span>' +
+    TABS.map(([k, l]) => `<a href="#${k}" data-tab="${k}">${I[k]}<span>${l}</span></a>`).join('') + '</div>';
+  const ind = $('.ind', rail);
+  function moveInd() {
+    const a = $('a.on', rail);
+    if (!a) return;
+    if (root.classList.contains('rail')) {
+      ind.style.width = a.offsetWidth + 'px'; ind.style.height = a.offsetHeight + 'px';
+      ind.style.transform = 'translate(' + a.offsetLeft + 'px,' + a.offsetTop + 'px)';
+    } else {
+      ind.style.width = Math.max(18, a.offsetWidth - 18) + 'px'; ind.style.height = '3px';
+      ind.style.transform = 'translate(' + (a.offsetLeft + 9) + 'px,0)';
+    }
+  }
 
   function toast(msg) {
     const el = $('#toast');
@@ -97,7 +114,7 @@
   }
   function head(t, title, btn, showSwitch) {
     return `<header class="top">
-      <a class="brand" href="#trips" aria-label="Lakbay, go to trips"><span class="logo">Lakbay</span>${I.logoPlane}</a>
+      <a class="brand" href="#trips" aria-label="Lakbay, go to trips"><img src="icons/logo.png" alt="Lakbay" width="420" height="191"></a>
       <div class="top-r">${showSwitch === false ? '' : tripSwitch(t)}${acctBtn()}</div>
     </header>
     <div class="title-row"><h1>${esc(title)}</h1>${btn ? `<button class="btn primary" data-act="${btn[1]}">${I.plus}<span>${esc(btn[0])}</span></button>` : ''}</div>`;
@@ -228,7 +245,7 @@
     if (pts.length) map.fitBounds(L.latLngBounds(pts).pad(0.25), { maxZoom: 15 });
     else map.setView([20, 110], 3);
     maps.push(map);
-    setTimeout(() => map.invalidateSize(), 60);
+    [60, 650].forEach(ms => setTimeout(() => { if (maps.indexOf(map) >= 0) map.invalidateSize(); }, ms));
   }
 
   // ---------- Budget ----------
@@ -329,8 +346,12 @@
     const t = Store.trip();
     if (!t) ui.tab = 'trips';
     maps.forEach(m => m.remove()); maps = [];
-    rail.innerHTML = TABS.map(([k, l]) =>
-      `<a href="#${k}" class="${k === ui.tab ? 'on' : ''}"${k === ui.tab ? ' aria-current="page"' : ''}${!t && k !== 'trips' ? ' aria-disabled="true"' : ''}>${I[k]}<span>${l}</span></a>`).join('');
+    $$('a', rail).forEach(a => {
+      const k = a.dataset.tab, on = k === ui.tab;
+      a.classList.toggle('on', on);
+      if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+      if (!t && k !== 'trips') a.setAttribute('aria-disabled', 'true'); else a.removeAttribute('aria-disabled');
+    });
     const y = window.scrollY;
     view.innerHTML = VIEWS[ui.tab](t);
     const showSide = ui.tab === 'itinerary' && !!t;
@@ -338,8 +359,22 @@
     side.innerHTML = showSide ? sideHTML(t) : '';
     shell.classList.toggle('has-side', showSide);
     document.title = (t && ui.tab !== 'trips' ? t.name + ' · ' : '') + 'Lakbay trip planner';
-    if (render.last === ui.tab) window.scrollTo(0, y); else window.scrollTo(0, 0);
+    if (render.last === ui.tab) window.scrollTo(0, y);
+    else {
+      // The new view comes in from the side its tab is on: sideways on the bottom bar, up or down on the rail.
+      const order = TABS.map(x => x[0]), railMode = root.classList.contains('rail');
+      const dir = !render.last ? 0 : order.indexOf(ui.tab) > order.indexOf(render.last) ? 1 : -1;
+      [view, side].forEach(el => {
+        el.style.setProperty('--dx', railMode ? '0px' : dir * 30 + 'px');
+        el.style.setProperty('--dy', railMode ? dir * 26 + 'px' : '0px');
+        el.classList.remove('enter'); void el.offsetWidth; el.classList.add('enter');
+      });
+      clearTimeout(render.t);
+      render.t = setTimeout(() => { view.classList.remove('enter'); side.classList.remove('enter'); }, 1100);
+      window.scrollTo(0, 0); view.scrollTop = 0; side.scrollTop = 0;
+    }
     render.last = ui.tab;
+    moveInd();
     if (!t) return;
     if (ui.tab === 'map') drawMap($('#mainMap'), t, ui.mapDay);
     if (showSide) drawMap($('#sideMap'), t, ui.day);
@@ -693,8 +728,60 @@
     if (el && C[el.dataset.change]) C[el.dataset.change](el);
   });
   window.addEventListener('hashchange', () => { fromHash(); render(); });
-  wide.addEventListener('change', render);
   Store.onChange(() => { if (modal.hidden) render(); });
 
+  // ---------- phone, folded Duo, unfolded ----------
+  // Phone: one column with a bottom tab bar. Folded Duo: the tabs sit in the system strip at the right.
+  // 640 points or more: side rail. 800 or more (unfolded, tablets, computers): the itinerary gets its map pane.
+  // The right safe area is measured on an element that stays in the page and measured again whenever it changes:
+  // an installed app can report 0 while it starts and the real width a moment later, with no resize event.
+  const vp = $('#vp'), probe = document.createElement('div');
+  probe.className = 'rail-probe'; document.body.appendChild(probe);
+  let isWide = false, lastW = window.innerWidth, wasRail = null;
+  function setRail() {
+    let w = probe.getBoundingClientRect().width || 0;
+    const m = /[?&]rail=(\d+)/.exec(location.search);
+    if (m) w = +m[1];
+    // A wide strip at the right in portrait is the folded Duo's system strip. In landscape it is a notch or corner area.
+    const portrait = window.innerHeight > window.innerWidth, nowWide = window.innerWidth >= 800, inset = w >= 56 && portrait;
+    const railNow = inset || window.innerWidth >= 640;
+    const changed = nowWide !== isWide || railNow !== root.classList.contains('rail') || inset !== root.classList.contains('inset');
+    isWide = nowWide;
+    root.classList.toggle('rail', railNow); root.classList.toggle('inset', inset); root.classList.toggle('wide', isWide);
+    root.style.setProperty('--rail', (inset ? Math.max(w, 72) : 92 + Math.min(w, 60)) + 'px');
+    if (changed && started) render(); else moveInd();
+    // After a fold, make the browser work out the page size again.
+    if (window.innerWidth !== lastW) { lastW = window.innerWidth; vp.setAttribute('content', vp.getAttribute('content')); }
+    pinSoon();
+  }
+  // With the side rail only the content columns scroll, so the rail has nothing to scroll away with.
+  // The height comes from the visible screen, measured again after every fold.
+  function pinSoon() {
+    const railMode = root.classList.contains('rail'), vv = window.visualViewport;
+    if (railMode) root.style.setProperty('--vh', Math.round(vv ? vv.height : window.innerHeight) + 'px'); else root.style.removeProperty('--vh');
+    if (railMode !== wasRail) { wasRail = railMode; view.scrollTop = 0; window.scrollTo(0, 0); }
+    else if (railMode && (window.pageYOffset || root.scrollTop || document.body.scrollTop)) window.scrollTo(0, 0);
+  }
+  window.addEventListener('scroll', pinSoon, { passive: true });
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('scroll', pinSoon);
+    window.visualViewport.addEventListener('resize', setRail);
+  }
+  document.addEventListener('visibilitychange', setRail);
+  if (window.ResizeObserver) new ResizeObserver(setRail).observe(probe);
+  ['resize', 'orientationchange', 'pageshow', 'load'].forEach(n => window.addEventListener(n, setRail));
+  [100, 400, 1200, 3000].forEach(ms => setTimeout(setRail, ms));
+
+  setRail();
   render();
+  started = true;
+
+  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+    // When a new version of the app takes over, load it once, so an update shows without closing the app.
+    const hadWorker = !!navigator.serviceWorker.controller; let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadWorker && !reloaded) { reloaded = true; location.reload(); } });
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => {
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+    }).catch(() => {});
+  }
 })();
