@@ -881,7 +881,7 @@
     root.classList.toggle('strip', !inset && !portrait && w >= 20 && window.innerHeight >= 480);
     // The strip's clock sits 36 points in from the inner edge of the right safe area (measured on the Duo, folded and
     // unfolded). The tab pill is lined up under it instead of being centered in its own column.
-    const stripOn = inset || root.classList.contains('strip'), pillW = inset ? 70 : 84;
+    const stripOn = inset || root.classList.contains('strip'), pillW = 66;
     const padR = stripOn ? Math.max(4, Math.round((w >= 72 ? w - 36 : w / 2) - pillW / 2)) : 0;
     root.style.setProperty('--pill-r', padR + 'px');
     root.style.setProperty('--rail', (inset ? Math.max(w, 72) : stripOn ? pillW + padR + 12 : 92 + Math.min(w, 60)) + 'px');
