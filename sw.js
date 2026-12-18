@@ -1,6 +1,6 @@
 // Offline support. Files from this site are fetched from the network first, so a new version shows as soon as
 // the phone is online; the last good copy is served when it is not. Map tiles and Supabase are not cached here.
-const CACHE = "lakbay-v11";
+const CACHE = "lakbay-v12";
 const SHELL = [
   "./", "index.html", "config.js", "manifest.webmanifest",
   "css/app.css", "js/icons.js", "js/places.js", "js/store.js", "js/app.js",
